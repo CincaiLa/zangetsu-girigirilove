@@ -1,0 +1,10 @@
+{
+  "id": "girigirilove",
+  "name": "GirigiriLove",
+  "version": "1.0.2",
+  "type": "anime",
+  "lang": "zh",
+  "file": "providers/girigirilove.js",
+  "logo": "icons/girigirilove.png",
+  "nsfw": false
+}
