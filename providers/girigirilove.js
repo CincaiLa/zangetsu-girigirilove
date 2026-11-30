@@ -15,7 +15,7 @@ function getInfo() {
     baseUrl: SITE,
     logo: SITE + '/favicon.ico',
     type: 'anime',
-    version: '1.1.0'
+    version: '1.1.1'
   };
 }
 
@@ -84,12 +84,16 @@ function _buildVodListUrl(opts) {
 function _extractRows(json) {
   if (!json) return [];
   if (Array.isArray(json)) return json;
-  if (Array.isArray(json.list)) return json.list;
+  if (json.info) {
+    if (Array.isArray(json.info.rows)) return json.info.rows;
+    if (Array.isArray(json.info.list)) return json.info.list;
+  }
   if (Array.isArray(json.rows)) return json.rows;
+  if (Array.isArray(json.list)) return json.list;
   if (json.data) {
     if (Array.isArray(json.data)) return json.data;
-    if (Array.isArray(json.data.list)) return json.data.list;
     if (Array.isArray(json.data.rows)) return json.data.rows;
+    if (Array.isArray(json.data.list)) return json.data.list;
     if (Array.isArray(json.data.items)) return json.data.items;
   }
   if (Array.isArray(json.items)) return json.items;
@@ -107,7 +111,7 @@ function _mapVodItem(item) {
   if (!id && !title) return null;
 
   var subTitle = _text(
-    item.vod_sub || item.vod_en || item.sub_title || item.remarks || item.vod_remarks || ''
+    item.vod_remarks || item.vod_sub || item.vod_en || item.sub_title || ''
   );
   var rawCover = item.vod_pic || item.pic || item.cover || item.image || item.img || item.poster || '';
   var year = item.vod_year || item.year || null;
@@ -117,46 +121,13 @@ function _mapVodItem(item) {
     title: title || ('番剧 ' + id),
     englishTitle: title || ('番剧 ' + id),
     subTitle: subTitle,
+    statusText: subTitle,
     cover: _absUrl(rawCover, SITE),
     url: id ? ('/detail/' + id) : '',
     year: year ? String(year) : null,
     type: 'anime',
     sourceId: SOURCE_ID
   };
-}
-
-function _parseCardsFromHtml(segment) {
-  var out = [];
-  var seen = {};
-  var re = /<a\b[^>]*href="([^"]*\/detail\/\d+[^"]*)"[^>]*>([\s\S]*?)<\/a>/gi;
-  var m;
-  while ((m = re.exec(String(segment || ''))) !== null) {
-    var href = _absUrl(m[1], SITE);
-    var body = m[2];
-    var idMatch = href && href.match(/\/detail\/(\d+)/);
-    var id = idMatch ? idMatch[1] : href;
-    if (!href || !id || seen[id]) continue;
-
-    var imgMatch = body.match(/<img\b[^>]*>/i);
-    var imgTag = imgMatch ? imgMatch[0] : '';
-    var srcMatch = imgTag.match(/\bsrc="([^"]+)"/i) || imgTag.match(/\bdata-src="([^"]+)"/i);
-    var altMatch = imgTag.match(/\balt="([^"]+)"/i);
-    var h3Match = body.match(/<h3\b[^>]*>([\s\S]*?)<\/h3>/i);
-    var title = _text((h3Match && h3Match[1]) || (altMatch && altMatch[1]) || '');
-    if (!title) continue;
-
-    seen[id] = 1;
-    out.push({
-      id: id,
-      title: title,
-      englishTitle: title,
-      cover: _absUrl(srcMatch && srcMatch[1], SITE),
-      url: '/detail/' + id,
-      type: 'anime',
-      sourceId: SOURCE_ID
-    });
-  }
-  return out;
 }
 
 function _parseEpisodesFromHtml(html) {
