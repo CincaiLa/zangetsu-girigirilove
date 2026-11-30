@@ -16,7 +16,7 @@ function getInfo() {
     baseUrl: SITE,
     logo: SITE + '/favicon.ico',
     type: 'anime',
-    version: '1.2.0'
+    version: '1.3.0'
   };
 }
 
@@ -139,20 +139,66 @@ function _mapVodItem(item) {
   };
 }
 
-// 解析 vod_play_from 与 vod_play_url（支持多源 $$$ 和多集 #，单集格式 "标题$链接" 或直接 "链接"）
-function _parsePlayGroups(info) {
+// 字幕偏好打分：分数越高越优先（简体最高，其次繁体，未明确标注居中）
+// 返回 { score: number, tag: 'chs' | 'cht' | 'unknown' }
+function _detectSubPreference(groupName, epTitle, streamUrl) {
+  var combined = [
+    String(groupName || ''),
+    String(epTitle || ''),
+    String(streamUrl || '')
+  ].join(' ');
+
+  // 显式简体标识
+  if (/(?:简体|简中|简字|CHS|GB|SC|simp)/i.test(combined)) {
+    return { score: 30, tag: 'chs' };
+  }
+  // 显式繁体标识
+  if (/(?:繁体|繁中|繁字|CHT|BIG5|TC|trad)/i.test(combined)) {
+    return { score: 10, tag: 'cht' };
+  }
+  // 单个“简”或“繁”词边界/常见后缀匹配
+  if (/(?:^|[\s_\-\[\(（【])简(?:[\s_\-\]\)】）]|$)/.test(combined)) {
+    return { score: 30, tag: 'chs' };
+  }
+  if (/(?:^|[\s_\-\[\(（【])繁(?:[\s_\-\]\)】）]|$)/.test(combined)) {
+    return { score: 10, tag: 'cht' };
+  }
+
+  return { score: 20, tag: 'unknown' };
+}
+
+// 从剧集标题里提取集数（例如 "01"、"第07集"、"EP.08" -> 7）
+function _extractEpisodeNumber(epTitle, fallbackIndex) {
+  var s = String(epTitle || '');
+  var m = s.match(/第\s*(\d+(?:\.\d+)?)\s*[集话話]/i)
+    || s.match(/\b(?:ep|episode)\s*0*(\d+(?:\.\d+)?)\b/i)
+    || s.match(/(?:^|[^\d])0*(\d+(?:\.\d+)?)(?:[^\d]|$)/);
+  if (m && m[1]) {
+    var num = parseFloat(m[1]);
+    if (!isNaN(num)) return num;
+  }
+  return fallbackIndex + 1;
+}
+
+// 将多线路剧集按“集数”合并：同集数优先简体（score 更高），无简体则用繁体；
+// 后续若新增该集简体源，再次拉取详情时会自动覆盖为简体。
+function _buildSmartEpisodes(info) {
   var playFromRaw = String((info && info.vod_play_from) || '');
   var playUrlRaw = String((info && info.vod_play_url) || '');
   if (!playUrlRaw.trim()) return [];
 
   var sourcesNames = playFromRaw.split('$$$');
   var groupsRaw = playUrlRaw.split('$$$');
-  var groups = [];
+  var vodIdStr = String((info && info.vod_id) || '');
+
+  // key -> { prefScore, tag, ep }
+  var byEpMap = {};
+  var orderedKeys = [];
 
   for (var g = 0; g < groupsRaw.length; g++) {
     var groupName = _text(sourcesNames[g]) || ('线路' + (g + 1));
     var epParts = String(groupsRaw[g] || '').split('#');
-    var episodes = [];
+    var validIdx = 0;
 
     for (var i = 0; i < epParts.length; i++) {
       var part = String(epParts[i] || '').trim();
@@ -169,37 +215,54 @@ function _parsePlayGroups(info) {
       }
 
       if (!streamUrl) continue;
+
+      var epNum = _extractEpisodeNumber(epTitle, validIdx);
       if (!epTitle) {
-        epTitle = epParts.length === 1 ? '正片' : ('第' + (episodes.length + 1) + '集');
+        epTitle = epParts.length === 1 ? '正片' : ('第' + epNum + '集');
       }
 
-      var numMatch = epTitle.match(/(\d+(?:\.\d+)?)/);
-      var epNum = numMatch ? parseFloat(numMatch[1]) : (episodes.length + 1);
-      var displayTitle = groupsRaw.length > 1
-        ? ('[' + groupName + '] ' + epTitle)
-        : epTitle;
+      var pref = _detectSubPreference(groupName, epTitle, streamUrl);
+      var key = String(epNum);
 
-      // 将播放直链与线路/集数编码进 episodeUrl，供 getVideoSources 直接解析或兜底重取
+      // 携带 groupName 与 epIndex，便于 getVideoSources 在直链失效时按同一线路重取
       var payload = 'ggl://' + encodeURIComponent(streamUrl)
-        + '?vodId=' + encodeURIComponent(String((info && info.vod_id) || ''))
+        + '?vodId=' + encodeURIComponent(vodIdStr)
         + '&group=' + encodeURIComponent(groupName)
-        + '&ep=' + encodeURIComponent(String(episodes.length));
+        + '&ep=' + encodeURIComponent(String(validIdx));
 
-      episodes.push({
-        id: String(g) + '_' + String(episodes.length),
+      var candidate = {
+        id: key + '_' + pref.tag,
         number: epNum,
-        title: displayTitle,
+        title: epTitle,
         url: payload,
-        streamUrl: streamUrl
-      });
-    }
+        streamUrl: streamUrl,
+        subType: pref.tag
+      };
 
-    if (episodes.length) {
-      groups.push({ name: groupName, episodes: episodes });
+      if (!byEpMap[key]) {
+        orderedKeys.push(key);
+        byEpMap[key] = {
+          score: pref.score,
+          ep: candidate
+        };
+      } else if (pref.score > byEpMap[key].score) {
+        // 发现更高优先级（例如简体）的同一集数，直接替换
+        byEpMap[key] = {
+          score: pref.score,
+          ep: candidate
+        };
+      }
+
+      validIdx++;
     }
   }
 
-  return groups;
+  var result = [];
+  for (var k = 0; k < orderedKeys.length; k++) {
+    result.push(byEpMap[orderedKeys[k]].ep);
+  }
+  result.sort(function (a, b) { return a.number - b.number; });
+  return result;
 }
 
 function _extractVodId(raw) {
@@ -290,14 +353,7 @@ function getDetail(url, opts) {
       .map(function (s) { return _text(s); })
       .filter(function (s) { return !!s; });
 
-    var groups = _parsePlayGroups(info);
-    // 默认合并所有播放线路的剧集；若只有一条线路则直接输出该线路剧集
-    var episodes = [];
-    for (var g = 0; g < groups.length; g++) {
-      for (var i = 0; i < groups[g].episodes.length; i++) {
-        episodes.push(groups[g].episodes[i]);
-      }
-    }
+    var episodes = _buildSmartEpisodes(info);
 
     var statusText = 'unknown';
     if (String(info.vod_remarks || '').indexOf('完结') > -1 || Number(info.vod_isend) === 1) {
@@ -403,14 +459,8 @@ function getVideoSources(episodeUrl) {
       SITE + '/detail/' + vodId
     ).then(function (json) {
       var info = (json && json.info) || {};
-      var groups = _parsePlayGroups(info);
-      var allEps = [];
-      for (var g = 0; g < groups.length; g++) {
-        for (var k = 0; k < groups[g].episodes.length; k++) {
-          allEps.push(groups[g].episodes[k]);
-        }
-      }
-      var picked = allEps[epIndex] || allEps[0];
+      var eps = _buildSmartEpisodes(info);
+      var picked = eps[epIndex] || eps[0];
       if (!picked || !picked.streamUrl) {
         throw new Error('GirigiriLove: no stream url in get_detail');
       }
@@ -429,7 +479,6 @@ function getVideoSources(episodeUrl) {
       'Origin': SITE
     };
     return _expandHlsVariants(streamUrl, hdrs).then(function (list) {
-      // 若带主站 Referer 请求 m3u8 失败或只有 auto，顺便附带流域名 Referer 备用头供播放器尝试
       if (list && list.length && streamOrigin !== SITE) {
         list[0].altHeaders = {
           'User-Agent': UA,
