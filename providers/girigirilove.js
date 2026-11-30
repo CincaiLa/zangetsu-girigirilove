@@ -230,10 +230,13 @@ function _buildSmartEpisodes(info) {
         + '&group=' + encodeURIComponent(groupName)
         + '&ep=' + encodeURIComponent(String(validIdx));
 
+      // 在 _buildSmartEpisodes 里生成 candidate 时：
       var candidate = {
         id: key + '_' + pref.tag,
         number: epNum,
-        title: epTitle,
+        // 设为空字符串 "" 可测试客户端是否保留元数据单集标题；
+        // 若客户端改回显示集号，可改为 epTitle 或 ('第' + epNum + '集')
+        title: '',
         url: payload,
         streamUrl: streamUrl,
         subType: pref.tag
