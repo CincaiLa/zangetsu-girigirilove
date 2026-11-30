@@ -4,6 +4,7 @@ var SOURCE_ID = (typeof __SOURCE_ID !== 'undefined' && __SOURCE_ID)
   ? String(__SOURCE_ID) : 'girigirilove';
 
 var SITE = 'https://ani.girigirilove.com';
+var IMG_HOST = 'https://jpg.girigirilove.com';
 var API_BASE = 'https://m3u8.girigirilove.com/api.php/Vod';
 var UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
   + '(KHTML, like Gecko) Chrome/124.0 Safari/537.36';
@@ -15,7 +16,7 @@ function getInfo() {
     baseUrl: SITE,
     logo: SITE + '/favicon.ico',
     type: 'anime',
-    version: '1.1.1'
+    version: '1.2.0'
   };
 }
 
@@ -55,6 +56,14 @@ function _absUrl(u, base) {
   if (/^\/\//.test(s)) return 'https:' + s;
   var root = base || SITE;
   return root.replace(/\/+$/, '') + '/' + s.replace(/^\/+/, '');
+}
+
+function _coverUrl(rawPic) {
+  var s = String(rawPic || '').trim();
+  if (!s) return null;
+  if (/^https?:\/\//i.test(s)) return s;
+  if (/^\/\//.test(s)) return 'https:' + s;
+  return _absUrl(s, IMG_HOST);
 }
 
 function _buildVodListUrl(opts) {
@@ -122,7 +131,7 @@ function _mapVodItem(item) {
     englishTitle: title || ('番剧 ' + id),
     subTitle: subTitle,
     statusText: subTitle,
-    cover: _absUrl(rawCover, SITE),
+    cover: _coverUrl(rawCover),
     url: id ? ('/detail/' + id) : '',
     year: year ? String(year) : null,
     type: 'anime',
@@ -130,39 +139,73 @@ function _mapVodItem(item) {
   };
 }
 
-function _parseEpisodesFromHtml(html) {
-  var scope = String(html || '');
-  var gridIdx = scope.indexOf('episode-grid');
-  if (gridIdx > -1) {
-    var start = Math.max(0, gridIdx - 400);
-    var end = scope.indexOf('</div></div></div>', gridIdx);
-    scope = scope.substring(start, end > gridIdx ? end : scope.length);
+// 解析 vod_play_from 与 vod_play_url（支持多源 $$$ 和多集 #，单集格式 "标题$链接" 或直接 "链接"）
+function _parsePlayGroups(info) {
+  var playFromRaw = String((info && info.vod_play_from) || '');
+  var playUrlRaw = String((info && info.vod_play_url) || '');
+  if (!playUrlRaw.trim()) return [];
+
+  var sourcesNames = playFromRaw.split('$$$');
+  var groupsRaw = playUrlRaw.split('$$$');
+  var groups = [];
+
+  for (var g = 0; g < groupsRaw.length; g++) {
+    var groupName = _text(sourcesNames[g]) || ('线路' + (g + 1));
+    var epParts = String(groupsRaw[g] || '').split('#');
+    var episodes = [];
+
+    for (var i = 0; i < epParts.length; i++) {
+      var part = String(epParts[i] || '').trim();
+      if (!part) continue;
+
+      var epTitle = '';
+      var streamUrl = '';
+      var dollarIdx = part.indexOf('$');
+      if (dollarIdx > -1) {
+        epTitle = _text(part.substring(0, dollarIdx));
+        streamUrl = part.substring(dollarIdx + 1).trim();
+      } else {
+        streamUrl = part;
+      }
+
+      if (!streamUrl) continue;
+      if (!epTitle) {
+        epTitle = epParts.length === 1 ? '正片' : ('第' + (episodes.length + 1) + '集');
+      }
+
+      var numMatch = epTitle.match(/(\d+(?:\.\d+)?)/);
+      var epNum = numMatch ? parseFloat(numMatch[1]) : (episodes.length + 1);
+      var displayTitle = groupsRaw.length > 1
+        ? ('[' + groupName + '] ' + epTitle)
+        : epTitle;
+
+      // 将播放直链与线路/集数编码进 episodeUrl，供 getVideoSources 直接解析或兜底重取
+      var payload = 'ggl://' + encodeURIComponent(streamUrl)
+        + '?vodId=' + encodeURIComponent(String((info && info.vod_id) || ''))
+        + '&group=' + encodeURIComponent(groupName)
+        + '&ep=' + encodeURIComponent(String(episodes.length));
+
+      episodes.push({
+        id: String(g) + '_' + String(episodes.length),
+        number: epNum,
+        title: displayTitle,
+        url: payload,
+        streamUrl: streamUrl
+      });
+    }
+
+    if (episodes.length) {
+      groups.push({ name: groupName, episodes: episodes });
+    }
   }
 
-  var eps = [];
-  var seen = {};
-  var re = /<a\b([^>]*href="([^"]*\/play\/\d+[^"]*)"[^>]*)>([\s\S]*?)<\/a>/gi;
-  var m;
-  while ((m = re.exec(scope)) !== null) {
-    var attrs = m[1];
-    var epHref = _absUrl(m[2], SITE);
-    var inner = m[3];
-    if (!epHref || seen[epHref]) continue;
-    seen[epHref] = 1;
+  return groups;
+}
 
-    var titleAttr = (attrs.match(/\btitle="([^"]*)"/i) || [])[1];
-    var label = _text(inner) || _text(titleAttr) || ('第' + (eps.length + 1) + '集');
-    var numMatch = label.match(/(\d+(?:\.\d+)?)/);
-    var num = numMatch ? parseFloat(numMatch[1]) : (eps.length + 1);
-
-    eps.push({
-      id: String(eps.length),
-      number: num,
-      title: label,
-      url: epHref
-    });
-  }
-  return eps;
+function _extractVodId(raw) {
+  var s = String(raw || '').trim();
+  var m = s.match(/\/detail\/(\d+)/) || s.match(/[?&]vod_id=(\d+)/) || s.match(/^(\d+)$/);
+  return m ? m[1] : s;
 }
 
 function search(query, page, opts) {
@@ -218,37 +261,66 @@ function getHome(opts) {
 }
 
 function getDetail(url, opts) {
-  var raw = String(url || '').trim();
-  var idMatch = raw.match(/\/detail\/(\d+)/) || raw.match(/^(\d+)$/);
-  var id = idMatch ? idMatch[1] : raw;
-  var pageUrl = /^https?:\/\//i.test(raw)
-    ? raw
-    : SITE + (raw.startsWith('/') ? raw : '/detail/' + id);
-
-  return _get(pageUrl, SITE + '/').then(function (html) {
-    var h1Match = html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i);
-    var title = _text(h1Match && h1Match[1]) || ('番剧 ' + id);
-
-    var coverMatch = html.match(/<img\b[^>]*alt="[^"]*"[^>]*class="[^"]*object-cover[^"]*"[^>]*\bsrc="([^"]+)"/i)
-      || html.match(/<img\b[^>]*\bsrc="([^"]+)"[^>]*class="[^"]*object-cover[^"]*"/i);
-
-    var descMatch = html.match(/<p\b[^>]*class="[^"]*whitespace-pre-line[^"]*"[^>]*>([\s\S]*?)<\/p>/i)
-      || html.match(/data-slot="accordion-content"[\s\S]*?<p\b[^>]*>([\s\S]*?)<\/p>/i);
-
-    return {
-      id: id,
-      title: title,
-      englishTitle: title,
-      url: '/detail/' + id,
-      cover: _absUrl(coverMatch && coverMatch[1], SITE),
-      description: _text(descMatch && descMatch[1]),
+  var id = _extractVodId(url);
+  if (!id) {
+    return Promise.resolve({
+      id: '',
+      title: '',
+      englishTitle: '',
+      url: String(url || ''),
+      cover: null,
+      description: '',
       status: 'unknown',
       genres: [],
       studios: [],
       type: 'anime',
       sourceId: SOURCE_ID,
-      episodes: _parseEpisodesFromHtml(html),
+      episodes: [],
       year: null
+    });
+  }
+
+  var apiUrl = API_BASE + '/get_detail?vod_id=' + encodeURIComponent(id) + '&user_id=';
+  return _getJson(apiUrl, SITE + '/detail/' + id).then(function (json) {
+    var info = (json && json.info && typeof json.info === 'object') ? json.info : {};
+    var title = _text(info.vod_name || info.title || ('番剧 ' + id));
+    var blurb = _text(info.vod_blurb || info.vod_content || '');
+    var genres = String(info.vod_class || '')
+      .split(/[,，/、]+/)
+      .map(function (s) { return _text(s); })
+      .filter(function (s) { return !!s; });
+
+    var groups = _parsePlayGroups(info);
+    // 默认合并所有播放线路的剧集；若只有一条线路则直接输出该线路剧集
+    var episodes = [];
+    for (var g = 0; g < groups.length; g++) {
+      for (var i = 0; i < groups[g].episodes.length; i++) {
+        episodes.push(groups[g].episodes[i]);
+      }
+    }
+
+    var statusText = 'unknown';
+    if (String(info.vod_remarks || '').indexOf('完结') > -1 || Number(info.vod_isend) === 1) {
+      statusText = 'completed';
+    } else if (info.vod_remarks) {
+      statusText = 'ongoing';
+    }
+
+    return {
+      id: String(info.vod_id || id),
+      title: title,
+      englishTitle: title,
+      subTitle: _text(info.vod_remarks || info.vod_sub || ''),
+      url: '/detail/' + id,
+      cover: _coverUrl(info.vod_pic || info.vod_pic_thumb),
+      description: blurb,
+      status: statusText,
+      genres: genres,
+      studios: [],
+      type: 'anime',
+      sourceId: SOURCE_ID,
+      episodes: episodes,
+      year: info.vod_year ? String(info.vod_year) : null
     };
   });
 }
@@ -300,33 +372,72 @@ function _expandHlsVariants(masterUrl, hdrs) {
 }
 
 function getVideoSources(episodeUrl) {
-  var playUrl = _absUrl(episodeUrl, SITE);
-  if (!playUrl) return Promise.reject(new Error('GirigiriLove: invalid episode url'));
+  var raw = String(episodeUrl || '').trim();
+  if (!raw) return Promise.reject(new Error('GirigiriLove: empty episode url'));
 
-  return _get(playUrl, SITE + '/').then(function (html) {
-    var m3u8Re = /(https?:\/\/[^\s"'<>\\]+?\.m3u8(?:\?[^\s"'<>\\]*)?)/gi;
-    var m;
-    var found = [];
-    var seen = {};
-    while ((m = m3u8Re.exec(html)) !== null) {
-      var u = m[1].replace(/\\u002F/g, '/').replace(/\\\//g, '/').replace(/&amp;/g, '&').trim();
-      if (u && !seen[u]) {
-        seen[u] = 1;
-        found.push(u);
+  var directUrl = '';
+  var vodId = '';
+  var epIndex = 0;
+
+  if (raw.indexOf('ggl://') === 0) {
+    var rest = raw.slice(6);
+    var qIdx = rest.indexOf('?');
+    var encUrl = qIdx > -1 ? rest.slice(0, qIdx) : rest;
+    directUrl = decodeURIComponent(encUrl || '');
+    if (qIdx > -1) {
+      var qs = rest.slice(qIdx + 1).split('&');
+      for (var i = 0; i < qs.length; i++) {
+        var kv = qs[i].split('=');
+        if (kv[0] === 'vodId') vodId = decodeURIComponent(kv[1] || '');
+        if (kv[0] === 'ep') epIndex = parseInt(decodeURIComponent(kv[1] || '0'), 10) || 0;
       }
     }
+  } else if (/^https?:\/\//i.test(raw) && /\.(?:m3u8|mp4)(\?|$)/i.test(raw)) {
+    directUrl = raw;
+  }
 
-    if (!found.length) {
-      return Promise.reject(new Error(
-        'GirigiriLove: playlist.m3u8 not directly in HTML, need player API/iframe hook'
-      ));
-    }
+  var resolveFromDetail = function () {
+    if (!vodId) return Promise.reject(new Error('GirigiriLove: missing stream url and vodId'));
+    return _getJson(
+      API_BASE + '/get_detail?vod_id=' + encodeURIComponent(vodId) + '&user_id=',
+      SITE + '/detail/' + vodId
+    ).then(function (json) {
+      var info = (json && json.info) || {};
+      var groups = _parsePlayGroups(info);
+      var allEps = [];
+      for (var g = 0; g < groups.length; g++) {
+        for (var k = 0; k < groups[g].episodes.length; k++) {
+          allEps.push(groups[g].episodes[k]);
+        }
+      }
+      var picked = allEps[epIndex] || allEps[0];
+      if (!picked || !picked.streamUrl) {
+        throw new Error('GirigiriLove: no stream url in get_detail');
+      }
+      return picked.streamUrl;
+    });
+  };
 
+  var promiseUrl = directUrl ? Promise.resolve(directUrl) : resolveFromDetail();
+
+  return promiseUrl.then(function (streamUrl) {
+    var originMatch = String(streamUrl).match(/^(https?:\/\/[^/]+)/i);
+    var streamOrigin = originMatch ? originMatch[1] : SITE;
     var hdrs = {
       'User-Agent': UA,
-      'Referer': playUrl,
+      'Referer': SITE + '/',
       'Origin': SITE
     };
-    return _expandHlsVariants(found[0], hdrs);
+    return _expandHlsVariants(streamUrl, hdrs).then(function (list) {
+      // 若带主站 Referer 请求 m3u8 失败或只有 auto，顺便附带流域名 Referer 备用头供播放器尝试
+      if (list && list.length && streamOrigin !== SITE) {
+        list[0].altHeaders = {
+          'User-Agent': UA,
+          'Referer': streamOrigin + '/',
+          'Origin': streamOrigin
+        };
+      }
+      return list;
+    });
   });
 }
