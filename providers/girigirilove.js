@@ -14,7 +14,7 @@ function getInfo() {
     baseUrl: SITE,
     logo: SITE + '/favicon.ico',
     type: 'anime',
-    version: '1.0.2'
+    version: '1.0.3'
   };
 }
 
@@ -127,6 +127,8 @@ function search(query, page, opts) {
     + (p > 1 ? ('&page=' + encodeURIComponent(p)) : '');
   return _get(searchUrl, SITE + '/').then(function (html) {
     return _parseCards(html);
+  }).catch(function () {
+    return [];
   });
 }
 
@@ -135,6 +137,8 @@ function getHome(opts) {
     var items = _parseCards(html);
     if (!items.length) return [];
     return [{ title: '推荐番剧', items: items }];
+  }).catch(function () {
+    return [];
   });
 }
 
