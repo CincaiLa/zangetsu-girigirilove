@@ -16,7 +16,7 @@ function getInfo() {
     baseUrl: SITE,
     logo: SITE + '/favicon.ico',
     type: 'anime',
-    version: '1.3.0'
+    version: '1.4.0'
   };
 }
 
@@ -28,7 +28,12 @@ function _get(url, ref) {
     },
     timeoutMs: 10000
   })
-    .then(function (r) { return (r && r.body) ? String(r.body) : ''; })
+    .then(function (r) {
+      if (typeof r === 'string') return r;
+      if (r && typeof r.body === 'string') return r.body;
+      if (r && r.body != null) return String(r.body);
+      return '';
+    })
     .catch(function () { return ''; });
 }
 
@@ -139,7 +144,7 @@ function _mapVodItem(item) {
   };
 }
 
-// 字幕偏好打分：分数越高越优先（简体最高，其次繁体，未明确标注居中）
+// 字幕偏好打分：分数越高越优先（简体最高，其次未标明，再其次繁体）
 // 返回 { score: number, tag: 'chs' | 'cht' | 'unknown' }
 function _detectSubPreference(groupName, epTitle, streamUrl) {
   var combined = [
@@ -148,15 +153,12 @@ function _detectSubPreference(groupName, epTitle, streamUrl) {
     String(streamUrl || '')
   ].join(' ');
 
-  // 显式简体标识
   if (/(?:简体|简中|简字|CHS|GB|SC|simp)/i.test(combined)) {
     return { score: 30, tag: 'chs' };
   }
-  // 显式繁体标识
   if (/(?:繁体|繁中|繁字|CHT|BIG5|TC|trad)/i.test(combined)) {
     return { score: 10, tag: 'cht' };
   }
-  // 单个“简”或“繁”词边界/常见后缀匹配
   if (/(?:^|[\s_\-\[\(（【])简(?:[\s_\-\]\)】）]|$)/.test(combined)) {
     return { score: 30, tag: 'chs' };
   }
@@ -167,7 +169,6 @@ function _detectSubPreference(groupName, epTitle, streamUrl) {
   return { score: 20, tag: 'unknown' };
 }
 
-// 从剧集标题里提取集数（例如 "01"、"第07集"、"EP.08" -> 7）
 function _extractEpisodeNumber(epTitle, fallbackIndex) {
   var s = String(epTitle || '');
   var m = s.match(/第\s*(\d+(?:\.\d+)?)\s*[集话話]/i)
@@ -180,8 +181,21 @@ function _extractEpisodeNumber(epTitle, fallbackIndex) {
   return fallbackIndex + 1;
 }
 
-// 将多线路剧集按“集数”合并：同集数优先简体（score 更高），无简体则用繁体；
-// 后续若新增该集简体源，再次拉取详情时会自动覆盖为简体。
+function _formatSourceLabel(tag, groupName, quality) {
+  var prefix = '';
+  if (tag === 'chs') {
+    prefix = '简体';
+  } else if (tag === 'cht') {
+    prefix = '繁体';
+  } else {
+    prefix = groupName || '默认';
+  }
+  if (quality && quality !== 'auto') {
+    return prefix + ' · ' + quality;
+  }
+  return prefix;
+}
+
 function _buildSmartEpisodes(info) {
   var playFromRaw = String((info && info.vod_play_from) || '');
   var playUrlRaw = String((info && info.vod_play_url) || '');
@@ -191,7 +205,6 @@ function _buildSmartEpisodes(info) {
   var groupsRaw = playUrlRaw.split('$$$');
   var vodIdStr = String((info && info.vod_id) || '');
 
-  // key -> { prefScore, tag, ep }
   var byEpMap = {};
   var orderedKeys = [];
 
@@ -224,37 +237,20 @@ function _buildSmartEpisodes(info) {
       var pref = _detectSubPreference(groupName, epTitle, streamUrl);
       var key = String(epNum);
 
-      // 携带 groupName 与 epIndex，便于 getVideoSources 在直链失效时按同一线路重取
-      var payload = 'ggl://' + encodeURIComponent(streamUrl)
-        + '?vodId=' + encodeURIComponent(vodIdStr)
-        + '&group=' + encodeURIComponent(groupName)
-        + '&ep=' + encodeURIComponent(String(validIdx));
-
-      // 在 _buildSmartEpisodes 里生成 candidate 时：
-      var candidate = {
-        id: key + '_' + pref.tag,
-        number: epNum,
-        // 设为空字符串 "" 可测试客户端是否保留元数据单集标题；
-        // 若客户端改回显示集号，可改为 epTitle 或 ('第' + epNum + '集')
-        title: '',
-        url: payload,
-        streamUrl: streamUrl,
-        subType: pref.tag
-      };
-
       if (!byEpMap[key]) {
         orderedKeys.push(key);
         byEpMap[key] = {
-          score: pref.score,
-          ep: candidate
-        };
-      } else if (pref.score > byEpMap[key].score) {
-        // 发现更高优先级（例如简体）的同一集数，直接替换
-        byEpMap[key] = {
-          score: pref.score,
-          ep: candidate
+          candidates: []
         };
       }
+
+      byEpMap[key].candidates.push({
+        url: streamUrl,
+        score: pref.score,
+        tag: pref.tag,
+        groupName: groupName,
+        epIndex: validIdx
+      });
 
       validIdx++;
     }
@@ -262,8 +258,44 @@ function _buildSmartEpisodes(info) {
 
   var result = [];
   for (var k = 0; k < orderedKeys.length; k++) {
-    result.push(byEpMap[orderedKeys[k]].ep);
+    var epKey = orderedKeys[k];
+    var bucket = byEpMap[epKey];
+    var cands = bucket.candidates.slice();
+
+    // 简体优先，其次未标明，再其次繁体
+    cands.sort(function (a, b) { return b.score - a.score; });
+
+    var deduped = [];
+    var seenStreams = {};
+    for (var c = 0; c < cands.length; c++) {
+      var item = cands[c];
+      if (!item.url || seenStreams[item.url]) continue;
+      seenStreams[item.url] = 1;
+      deduped.push(item);
+    }
+
+    if (!deduped.length) continue;
+
+    var primary = deduped[0];
+    var streamsParam = deduped.map(function (d) {
+      return encodeURIComponent(d.tag + '|' + encodeURIComponent(d.groupName) + '|' + d.url);
+    }).join(',');
+
+    var payload = 'ggl://' + encodeURIComponent(primary.url)
+      + '?vodId=' + encodeURIComponent(vodIdStr)
+      + '&ep=' + encodeURIComponent(String(primary.epIndex))
+      + '&streams=' + streamsParam;
+
+    result.push({
+      id: epKey,
+      number: parseFloat(epKey),
+      title: '',
+      url: payload,
+      streamUrl: primary.url,
+      subType: primary.tag
+    });
   }
+
   result.sort(function (a, b) { return a.number - b.number; });
   return result;
 }
@@ -406,7 +438,11 @@ function _expandHlsVariants(masterUrl, hdrs) {
     headers: { 'User-Agent': hdrs['User-Agent'], 'Referer': hdrs.Referer },
     timeoutMs: 8000
   }).then(function (r) {
-    var body = (r && r.body) ? String(r.body) : '';
+    var body = '';
+    if (typeof r === 'string') body = r;
+    else if (r && typeof r.body === 'string') body = r.body;
+    else if (r && r.body != null) body = String(r.body);
+
     var dir = masterUrl.replace(/[^/]*(\?.*)?$/, '');
     var variants = [];
     var re = /#EXT-X-STREAM-INF:[^\n]*?RESOLUTION=\d+x(\d+)[^\n]*\r?\n([^\r\n#]+)/gi;
@@ -434,29 +470,53 @@ function getVideoSources(episodeUrl) {
   var raw = String(episodeUrl || '').trim();
   if (!raw) return Promise.reject(new Error('GirigiriLove: empty episode url'));
 
-  var directUrl = '';
   var vodId = '';
   var epIndex = 0;
+  var streamEntries = [];
 
   if (raw.indexOf('ggl://') === 0) {
     var rest = raw.slice(6);
     var qIdx = rest.indexOf('?');
     var encUrl = qIdx > -1 ? rest.slice(0, qIdx) : rest;
-    directUrl = decodeURIComponent(encUrl || '');
+    var fallbackUrl = decodeURIComponent(encUrl || '');
+
     if (qIdx > -1) {
       var qs = rest.slice(qIdx + 1).split('&');
       for (var i = 0; i < qs.length; i++) {
-        var kv = qs[i].split('=');
-        if (kv[0] === 'vodId') vodId = decodeURIComponent(kv[1] || '');
-        if (kv[0] === 'ep') epIndex = parseInt(decodeURIComponent(kv[1] || '0'), 10) || 0;
+        var eqIdx = qs[i].indexOf('=');
+        if (eqIdx === -1) continue;
+        var key = qs[i].slice(0, eqIdx);
+        var val = qs[i].slice(eqIdx + 1);
+        if (key === 'vodId') vodId = decodeURIComponent(val || '');
+        if (key === 'ep') epIndex = parseInt(decodeURIComponent(val || '0'), 10) || 0;
+        if (key === 'streams' && val) {
+          var parts = val.split(',');
+          for (var p = 0; p < parts.length; p++) {
+            var decodedPack = decodeURIComponent(parts[p] || '');
+            var segs = decodedPack.split('|');
+            if (segs.length >= 3) {
+              streamEntries.push({
+                tag: segs[0] || 'unknown',
+                groupName: decodeURIComponent(segs[1] || ''),
+                url: decodeURIComponent(segs.slice(2).join('|') || '')
+              });
+            }
+          }
+        }
       }
     }
+
+    if (!streamEntries.length && fallbackUrl) {
+      streamEntries.push({ tag: 'unknown', groupName: '', url: fallbackUrl });
+    }
   } else if (/^https?:\/\//i.test(raw) && /\.(?:m3u8|mp4)(\?|$)/i.test(raw)) {
-    directUrl = raw;
+    streamEntries.push({ tag: 'unknown', groupName: '', url: raw });
   }
 
-  var resolveFromDetail = function () {
+  var ensureEntries = function () {
+    if (streamEntries.length) return Promise.resolve(streamEntries);
     if (!vodId) return Promise.reject(new Error('GirigiriLove: missing stream url and vodId'));
+
     return _getJson(
       API_BASE + '/get_detail?vod_id=' + encodeURIComponent(vodId) + '&user_id=',
       SITE + '/detail/' + vodId
@@ -464,32 +524,57 @@ function getVideoSources(episodeUrl) {
       var info = (json && json.info) || {};
       var eps = _buildSmartEpisodes(info);
       var picked = eps[epIndex] || eps[0];
-      if (!picked || !picked.streamUrl) {
+      if (!picked || !picked.url) {
         throw new Error('GirigiriLove: no stream url in get_detail');
       }
-      return picked.streamUrl;
+      return getVideoSources(picked.url);
     });
   };
 
-  var promiseUrl = directUrl ? Promise.resolve(directUrl) : resolveFromDetail();
+  return ensureEntries().then(function (entries) {
+    if (Array.isArray(entries) && entries.length && entries[0] && entries[0].url && !entries[0].tag) {
+      return entries;
+    }
 
-  return promiseUrl.then(function (streamUrl) {
-    var originMatch = String(streamUrl).match(/^(https?:\/\/[^/]+)/i);
-    var streamOrigin = originMatch ? originMatch[1] : SITE;
-    var hdrs = {
-      'User-Agent': UA,
-      'Referer': SITE + '/',
-      'Origin': SITE
-    };
-    return _expandHlsVariants(streamUrl, hdrs).then(function (list) {
-      if (list && list.length && streamOrigin !== SITE) {
-        list[0].altHeaders = {
-          'User-Agent': UA,
-          'Referer': streamOrigin + '/',
-          'Origin': streamOrigin
-        };
+    var tasks = entries.map(function (entry) {
+      var streamUrl = entry.url;
+      var originMatch = String(streamUrl).match(/^(https?:\/\/[^/]+)/i);
+      var streamOrigin = originMatch ? originMatch[1] : SITE;
+      var hdrs = {
+        'User-Agent': UA,
+        'Referer': SITE + '/',
+        'Origin': SITE
+      };
+
+      return _expandHlsVariants(streamUrl, hdrs).then(function (list) {
+        return list.map(function (v) {
+          var label = _formatSourceLabel(entry.tag, entry.groupName, v.quality);
+          var outItem = {
+            url: v.url,
+            quality: label,
+            container: v.container,
+            headers: v.headers
+          };
+          if (streamOrigin !== SITE) {
+            outItem.altHeaders = {
+              'User-Agent': UA,
+              'Referer': streamOrigin + '/',
+              'Origin': streamOrigin
+            };
+          }
+          return outItem;
+        });
+      });
+    });
+
+    return Promise.all(tasks).then(function (nested) {
+      var all = [];
+      for (var i = 0; i < nested.length; i++) {
+        for (var j = 0; j < nested[i].length; j++) {
+          all.push(nested[i][j]);
+        }
       }
-      return list;
+      return all;
     });
   });
 }
