@@ -1,4 +1,4 @@
-// 可可影视 — anime/vod source for the Zangetsu provider repo.
+// 可可影视 — Zangetsu provider (支持动漫及综合影视栏目)
 
 var SOURCE_ID = (typeof __SOURCE_ID !== 'undefined' && __SOURCE_ID)
   ? String(__SOURCE_ID) : 'kekeys';
@@ -69,25 +69,35 @@ function _extractVodId(raw) {
   return m ? m[1] : s;
 }
 
+/**
+ * 宽松提取页面中的所有 /detail/<id>.html 影片卡片，避免漏抓不同板块/频道的卡片
+ */
 function _parseCards(html) {
   var items = [];
   if (!html) return items;
 
-  var cardRegex = /<div\s+class="module-item"[\s\S]*?<a\s+href="(\/detail\/\d+\.html)"[\s\S]*?<\/a>\s*<\/div>/gi;
-  var m;
-  while ((m = cardRegex.exec(html)) !== null) {
-    var block = m[0];
-    var href = m[1];
-    var idMatch = href.match(/\/detail\/(\d+)\.html/);
-    var id = idMatch ? idMatch[1] : href;
+  var seen = {};
+  // 先按 module-item 块匹配
+  var blockRegex = /<div\s+class="module-item"[\s\S]*?<\/div>\s*<\/div>\s*<\/div>/gi;
+  var bm;
+  while ((bm = blockRegex.exec(html)) !== null) {
+    var block = bm[0];
+    var hrefMatch = block.match(/href="(\/detail\/(\d+)\.html)"/i);
+    if (!hrefMatch) continue;
+    var href = hrefMatch[1];
+    var id = hrefMatch[2];
+    if (seen[id]) continue;
 
     var cover = null;
-    var picMatches = block.match(/data-original="([^"]+)"/gi) || [];
+    var picMatches = block.match(/(?:data-original|data-src|src)="([^"]+)"/gi) || [];
     for (var i = 0; i < picMatches.length; i++) {
-      var uMatch = picMatches[i].match(/data-original="([^"]+)"/i);
-      if (uMatch && uMatch[1] && uMatch[1].indexOf('logo_placeholder') === -1) {
-        cover = _absUrl(uMatch[1], SITE);
-        break;
+      var uMatch = picMatches[i].match(/="([^"]+)"/);
+      if (uMatch && uMatch[1]) {
+        var u = uMatch[1];
+        if (u.indexOf('logo_placeholder') === -1 && u.indexOf('loading.png') === -1 && u.indexOf('avatar.png') === -1) {
+          cover = _absUrl(u, SITE);
+          break;
+        }
       }
     }
 
@@ -95,10 +105,17 @@ function _parseCards(html) {
     var titleRegex = /<div\s+class="v-item-title"[^>]*>([\s\S]*?)<\/div>/gi;
     var tm;
     while ((tm = titleRegex.exec(block)) !== null) {
-      var candidate = _text(tm[1]);
-      if (candidate && !/kekys\.com/i.test(candidate)) {
-        title = candidate;
+      var cand = _text(tm[1]);
+      if (cand && !/kekys\.com/i.test(cand) && !/^可可影视/.test(cand)) {
+        title = cand;
         break;
+      }
+    }
+    if (!title) {
+      var altMatch = block.match(/<img[^>]+alt="([^"]+)"/i);
+      if (altMatch && altMatch[1]) {
+        var altCand = _text(altMatch[1]);
+        if (altCand && !/kekys\.com/i.test(altCand)) title = altCand;
       }
     }
 
@@ -106,6 +123,7 @@ function _parseCards(html) {
     var subTitle = subMatch ? _text(subMatch[1]) : '';
 
     if (id && title) {
+      seen[id] = 1;
       items.push({
         id: id,
         title: title,
@@ -113,7 +131,41 @@ function _parseCards(html) {
         subTitle: subTitle,
         statusText: subTitle,
         cover: cover,
-        url: '/detail/' + id + '.html',
+        url: href,
+        year: null,
+        type: 'anime',
+        sourceId: SOURCE_ID
+      });
+    }
+  }
+
+  // 若块匹配没抓到，兜底直接抓所有 /detail/<id>.html 链接
+  if (items.length === 0) {
+    var linkRegex = /<a[^>]+href="(\/detail\/(\d+)\.html)"[^>]*>([\s\S]*?)<\/a>/gi;
+    var lm;
+    while ((lm = linkRegex.exec(html)) !== null) {
+      var lHref = lm[1];
+      var lId = lm[2];
+      if (seen[lId]) continue;
+      var inner = lm[3];
+      var t = _text(inner);
+      if (!t || /kekys\.com/i.test(t) || t.length > 80) continue;
+
+      var c = null;
+      var imgM = inner.match(/(?:data-original|src)="([^"]+)"/i);
+      if (imgM && imgM[1] && imgM[1].indexOf('logo_placeholder') === -1) {
+        c = _absUrl(imgM[1], SITE);
+      }
+
+      seen[lId] = 1;
+      items.push({
+        id: lId,
+        title: t,
+        englishTitle: t,
+        subTitle: '',
+        statusText: '',
+        cover: c,
+        url: lHref,
         year: null,
         type: 'anime',
         sourceId: SOURCE_ID
@@ -127,19 +179,22 @@ function _parseCards(html) {
 function getHome(opts) {
   var o = opts || {};
   var page = (o.page && o.page > 0) ? parseInt(o.page, 10) : 1;
+
+  // 频道映射：1电影, 2连续剧, 3动漫, 4综艺纪录, 6短剧
+  var channelId = o.channelId || 3;
   var url = page > 1
-    ? (SITE + '/channel/3-' + page + '.html')
-    : (SITE + '/channel/3.html');
+    ? (SITE + '/channel/' + channelId + '-' + page + '.html')
+    : (SITE + '/channel/' + channelId + '.html');
 
   return _get(url, SITE + '/').then(function (html) {
     var items = _parseCards(html);
     if (items.length > 0) {
-      return [{ title: '动漫更新', items: items }];
+      return [{ title: channelId === 3 ? '动漫更新' : '热门更新', items: items }];
     }
     if (page === 1) {
       return _get(SITE + '/', SITE + '/').then(function (homeHtml) {
         var homeItems = _parseCards(homeHtml);
-        return homeItems.length ? [{ title: '热门推荐', items: homeItems }] : [];
+        return homeItems.length ? [{ title: '综合推荐', items: homeItems }] : [];
       });
     }
     return [];
