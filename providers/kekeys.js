@@ -1,3 +1,5 @@
+// 可可影视 — Zangetsu provider (兼容搜索页 .search-result-item 与详情/播放)
+
 var SOURCE_ID = (typeof __SOURCE_ID !== 'undefined' && __SOURCE_ID)
   ? String(__SOURCE_ID) : 'kekeys';
 
@@ -70,14 +72,79 @@ function _extractVodId(raw) {
 function _isNoiseTitle(t) {
   if (!t) return true;
   var s = String(t).replace(/^\s+|\s+$/g, '');
-  if (!s || s.length > 60) return true;
+  if (!s || s.length > 80) return true;
   if (/kekys\.com|kkys|可可影视|立即播放|查看更多|首页|电影|连续剧|动漫|综艺|短剧|今日更新|排行榜|留言求片|下载APP/i.test(s)) {
     return true;
   }
   return false;
 }
 
-function _parseCards(html) {
+/**
+ * 解析搜索结果页（<a href="/detail/xxx.html" class="search-result-item">）
+ */
+function _parseSearchCards(html) {
+  var items = [];
+  if (!html) return items;
+
+  var seen = {};
+  var itemRegex = /<a\s+href=["'](\/detail\/(\d+)\.html)["'][^>]*class=["'][^"']*search-result-item[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi;
+  var m;
+  while ((m = itemRegex.exec(html)) !== null) {
+    var href = m[1];
+    var id = m[2];
+    var block = m[3];
+    if (!id || seen[id]) continue;
+
+    var title = '';
+    var titleMatch = block.match(/<div\s+class=["'][^"']*title[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+    if (titleMatch && titleMatch[1]) {
+      title = _text(titleMatch[1]);
+    }
+    if (!title) {
+      var altMatch = block.match(/<img[^>]+alt=["']([^"']+)["']/i);
+      if (altMatch && altMatch[1]) title = _text(altMatch[1]);
+    }
+
+    var cover = null;
+    var picMatches = block.match(/data-original=["']([^"']+)["']/gi) || [];
+    for (var i = 0; i < picMatches.length; i++) {
+      var uMatch = picMatches[i].match(/data-original=["']([^"']+)["']/i);
+      if (uMatch && uMatch[1] && uMatch[1].indexOf('logo_placeholder') === -1) {
+        cover = _absUrl(uMatch[1], SITE);
+        break;
+      }
+    }
+
+    var catMatch = block.match(/<div\s+class=["']search-result-item-header["'][^>]*>[\s\S]*?<div>([\s\S]*?)<\/div>/i);
+    var subTitle = catMatch ? _text(catMatch[1]) : '';
+
+    if (title && !_isNoiseTitle(title)) {
+      seen[id] = 1;
+      items.push({
+        id: id,
+        title: title,
+        englishTitle: title,
+        subTitle: subTitle,
+        statusText: subTitle,
+        cover: cover,
+        url: href,
+        year: null,
+        type: 'anime',
+        sourceId: SOURCE_ID
+      });
+    }
+  }
+
+  return items;
+}
+
+/**
+ * 解析通用卡片列表（首页 / 频道兜底）
+ */
+function _parseGeneralCards(html) {
+  var searchStyle = _parseSearchCards(html);
+  if (searchStyle.length > 0) return searchStyle;
+
   var items = [];
   if (!html) return items;
 
@@ -89,7 +156,6 @@ function _parseCards(html) {
     var id = m[2];
     if (seen[id]) continue;
 
-    // 截取该链接前后一段 HTML 片段用于找标题、封面和状态
     var start = Math.max(0, m.index - 800);
     var end = Math.min(html.length, m.index + 1200);
     var snippet = html.slice(start, end);
@@ -115,7 +181,7 @@ function _parseCards(html) {
     }
 
     var title = '';
-    var titleRegex = /<div\s+class="v-item-title"[^>]*>([\s\S]*?)<\/div>/gi;
+    var titleRegex = /<div\s+class=["'][^"']*(?:v-item-title|title)[^"']*["'][^>]*>([\s\S]*?)<\/div>/gi;
     var tm;
     while ((tm = titleRegex.exec(snippet)) !== null) {
       var cand = _text(tm[1]);
@@ -124,7 +190,6 @@ function _parseCards(html) {
         break;
       }
     }
-
     if (!title) {
       var altMatches = snippet.match(/alt=["']([^"']+)["']/gi) || [];
       for (var a = 0; a < altMatches.length; a++) {
@@ -139,17 +204,7 @@ function _parseCards(html) {
       }
     }
 
-    if (!title) {
-      var tagTitleMatch = snippet.match(/<a[^>]*href=["']\/detail\/\d+\.html["'][^>]*>([\s\S]*?)<\/a>/i);
-      if (tagTitleMatch && tagTitleMatch[1]) {
-        var innerCand = _text(tagTitleMatch[1]);
-        if (!_isNoiseTitle(innerCand)) {
-          title = innerCand;
-        }
-      }
-    }
-
-    var subMatch = snippet.match(/<div\s+class="v-item-bottom"[\s\S]*?<span>([\s\S]*?)<\/span>/i);
+    var subMatch = snippet.match(/<div\s+class=["']v-item-bottom["'][^>]*>[\s\S]*?<span>([\s\S]*?)<\/span>/i);
     var subTitle = subMatch ? _text(subMatch[1]) : '';
 
     if (id && title) {
@@ -178,18 +233,18 @@ function getHome(opts) {
 
   if (page > 1) {
     return _get(SITE + '/channel/3-' + page + '.html', SITE + '/').then(function (html) {
-      var items = _parseCards(html);
+      var items = _parseGeneralCards(html);
       return items.length ? [{ title: '更多更新', items: items }] : [];
     });
   }
 
   return _get(SITE + '/', SITE + '/').then(function (homeHtml) {
-    var items = _parseCards(homeHtml);
+    var items = _parseGeneralCards(homeHtml);
     if (items.length > 0) {
       return [{ title: '热门影视', items: items }];
     }
     return _get(SITE + '/channel/3.html', SITE + '/').then(function (aniHtml) {
-      var aniItems = _parseCards(aniHtml);
+      var aniItems = _parseGeneralCards(aniHtml);
       return aniItems.length ? [{ title: '动漫更新', items: aniItems }] : [];
     });
   }).catch(function () {
@@ -199,11 +254,28 @@ function getHome(opts) {
 
 function search(query, page, opts) {
   var q = String(query || '').replace(/^\s+|\s+$/g, '');
+  var p = (page && page > 0) ? parseInt(page, 10) : 1;
   if (!q) return Promise.resolve([]);
 
-  var searchUrl = SITE + '/search?k=' + encodeURIComponent(q);
-  return _get(searchUrl, SITE + '/').then(function (html) {
-    return _parseCards(html);
+  // 先请求一次首页，提取页面中隐藏搜索表单的 t 值（若存在）
+  return _get(SITE + '/', SITE + '/').then(function (homeHtml) {
+    var tMatch = homeHtml && homeHtml.match(/name=["']t["'][^>]*value=["']([^"']+)["']/i);
+    var tParam = (tMatch && tMatch[1]) ? ('&t=' + encodeURIComponent(tMatch[1])) : '';
+    var pageParam = p > 1 ? ('&page=' + p) : '';
+    var searchUrl = SITE + '/search?k=' + encodeURIComponent(q) + pageParam + tParam;
+
+    return _get(searchUrl, SITE + '/').then(function (html) {
+      var list = _parseSearchCards(html);
+      if (list.length > 0) return list;
+      // 若带 t 参数无结果，再试不带 t 参数直接请求
+      if (tParam) {
+        var fallbackUrl = SITE + '/search?k=' + encodeURIComponent(q) + pageParam;
+        return _get(fallbackUrl, SITE + '/').then(function (fbHtml) {
+          return _parseGeneralCards(fbHtml);
+        });
+      }
+      return _parseGeneralCards(html);
+    });
   }).catch(function () {
     return [];
   });
