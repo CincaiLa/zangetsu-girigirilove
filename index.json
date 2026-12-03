@@ -3,14 +3,24 @@
   "description": "GirigiriLove source for Zangetsu",
   "sources": [
     {
-      "id": "girigirilove",
-      "name": "GirigiriLove",
-      "version": "1.4.0",
-      "type": "anime",
-      "lang": "zh",
-      "file": "providers/girigirilove.js",
-      "logo": "icons/girigirilove.png",
-      "nsfw": false
-    }
+    "id": "girigirilove",
+    "name": "GirigiriLove",
+    "version": "1.4.0",
+    "type": "anime",
+    "lang": "zh",
+    "file": "providers/girigirilove.js",
+    "logo": "icons/girigirilove.png",
+    "nsfw": false
+  },
+  {
+    "id": "kekeys",
+    "name": "可可影视",
+    "version": "1.0.0",
+    "type": "anime",
+    "lang": "zh",
+    "file": "providers/kekeys.js",
+    "logo": "icons/kekeys.png",
+    "nsfw": false
+  }
   ]
 }
