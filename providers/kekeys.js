@@ -1,242 +1,303 @@
-const DEFAULT_BASE_URL = "https://www.kkys01.com";
+// 可可影视 — anime/vod source for the Zangetsu provider repo.
 
-const DEFAULT_HEADERS = {
-  "User-Agent":
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-  Referer: DEFAULT_BASE_URL + "/",
-};
+var SOURCE_ID = (typeof __SOURCE_ID !== 'undefined' && __SOURCE_ID)
+  ? String(__SOURCE_ID) : 'kekeys';
 
-function resolveUrl(baseUrl, path) {
-  if (!path) return "";
-  if (/^https?:\/\//i.test(path)) return path;
-  const cleanBase = baseUrl.replace(/\/+$/, "");
-  const cleanPath = path.startsWith("/") ? path : `/${path}`;
-  return `${cleanBase}${cleanPath}`;
+var SITE = 'https://www.kkys01.com';
+var STATIC_HOST = 'https://vf.jzxjlj.com';
+var UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+  + '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+function getInfo() {
+  return {
+    name: '可可影视',
+    lang: 'zh',
+    baseUrl: SITE,
+    logo: STATIC_HOST + '/vod_pc_static_kkdy/images/favicon.ico?ver=2342423',
+    type: 'anime',
+    version: '1.0.0'
+  };
 }
 
-function decodeHtmlEntities(str = "") {
-  return str
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
+function _get(url, ref) {
+  return fetch(url, {
+    headers: {
+      'User-Agent': UA,
+      'Referer': ref || (SITE + '/')
+    },
+    timeoutMs: 10000
+  })
+    .then(function (r) {
+      if (typeof r === 'string') return r;
+      if (r && typeof r.body === 'string') return r.body;
+      if (r && r.body != null) return String(r.body);
+      return '';
+    })
+    .catch(function () { return ''; });
+}
+
+function _decodeEntities(str) {
+  return String(str || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
-    .replace(/&nbsp;/g, " ");
+    .replace(/&nbsp;/g, ' ');
 }
 
-function stripTags(html = "") {
-  return decodeHtmlEntities(html.replace(/<[^>]+>/g, " "))
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-async function fetchHtml(url, headers = DEFAULT_HEADERS) {
-  const res = await fetch(url, {
-    headers: { ...DEFAULT_HEADERS, ...headers },
-  });
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status} when fetching ${url}`);
+function _text(s) {
+  var raw = _decodeEntities(String(s || '')).replace(/<[^>]*>/g, ' ');
+  if (typeof htmlText === 'function') {
+    return htmlText(raw).replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
   }
-  return await res.text();
+  return raw.replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
 }
 
-/**
- * 解析卡片列表（首页 / 频道 / 推荐）
- */
-function parseVodCards(html, baseUrl = DEFAULT_BASE_URL) {
-  const items = [];
-  const cardRegex =
-    /<div\s+class="module-item"[\s\S]*?<a\s+href="(\/detail\/\d+\.html)"[\s\S]*?<\/a>\s*<\/div>/gi;
+function _absUrl(u, base) {
+  var s = _decodeEntities(String(u || '')).replace(/^\s+|\s+$/g, '');
+  if (!s) return null;
+  if (/^https?:\/\//i.test(s)) return s;
+  if (/^\/\//.test(s)) return 'https:' + s;
+  var root = base || SITE;
+  return root.replace(/\/+$/, '') + '/' + s.replace(/^\/+/, '');
+}
 
-  let match;
-  while ((match = cardRegex.exec(html)) !== null) {
-    const block = match[0];
-    const detailPath = match[1];
-    const idMatch = detailPath.match(/\/detail\/(\d+)\.html/);
+function _extractVodId(raw) {
+  var s = String(raw || '').replace(/^\s+|\s+$/g, '');
+  var m = s.match(/\/detail\/(\d+)/) || s.match(/\/play\/(\d+)/) || s.match(/^(\d+)$/);
+  return m ? m[1] : s;
+}
 
-    // 跳过占位图，优先取封面图 data-original
-    const coverMatches = [
-      ...block.matchAll(/data-original="([^"]+)"/gi),
-    ].map((m) => m[1]);
-    const cover =
-      coverMatches.find((u) => !u.includes("logo_placeholder")) ||
-      coverMatches[0] ||
-      "";
+function _parseCards(html) {
+  var items = [];
+  if (!html) return items;
 
-    // 跳过干扰项“可可影视-kekys.com”，取真实标题
-    const titleMatches = [
-      ...block.matchAll(/<div\s+class="v-item-title"[^>]*>([\s\S]*?)<\/div>/gi),
-    ]
-      .map((m) => stripTags(m[1]))
-      .filter((t) => t && !/kekys\.com/i.test(t));
+  var cardRegex = /<div\s+class="module-item"[\s\S]*?<a\s+href="(\/detail\/\d+\.html)"[\s\S]*?<\/a>\s*<\/div>/gi;
+  var m;
+  while ((m = cardRegex.exec(html)) !== null) {
+    var block = m[0];
+    var href = m[1];
+    var idMatch = href.match(/\/detail\/(\d+)\.html/);
+    var id = idMatch ? idMatch[1] : href;
 
-    const statusMatch = block.match(
-      /<div\s+class="v-item-bottom"[\s\S]*?<span>([\s\S]*?)<\/span>/i
-    );
+    // 跳过占位图，取真实封面 data-original
+    var cover = null;
+    var picMatches = block.match(/data-original="([^"]+)"/gi) || [];
+    for (var i = 0; i < picMatches.length; i++) {
+      var uMatch = picMatches[i].match(/data-original="([^"]+)"/i);
+      if (uMatch && uMatch[1] && uMatch[1].indexOf('logo_placeholder') === -1) {
+        cover = _absUrl(uMatch[1], SITE);
+        break;
+      }
+    }
 
-    items.push({
-      id: idMatch ? idMatch[1] : detailPath,
-      title: titleMatches[0] || "",
-      cover: resolveUrl(baseUrl, cover),
-      remarks: statusMatch ? stripTags(statusMatch[1]) : "",
-      url: resolveUrl(baseUrl, detailPath),
-    });
+    // 跳过干扰项“可可影视-kekys.com”
+    var title = '';
+    var titleRegex = /<div\s+class="v-item-title"[^>]*>([\s\S]*?)<\/div>/gi;
+    var tm;
+    while ((tm = titleRegex.exec(block)) !== null) {
+      var candidate = _text(tm[1]);
+      if (candidate && !/kekys\.com/i.test(candidate)) {
+        title = candidate;
+        break;
+      }
+    }
+
+    var subMatch = block.match(/<div\s+class="v-item-bottom"[\s\S]*?<span>([\s\S]*?)<\/span>/i);
+    var subTitle = subMatch ? _text(subMatch[1]) : '';
+
+    if (id && title) {
+      items.push({
+        id: id,
+        title: title,
+        englishTitle: title,
+        subTitle: subTitle,
+        statusText: subTitle,
+        cover: cover,
+        url: '/detail/' + id + '.html',
+        year: null,
+        type: 'anime',
+        sourceId: SOURCE_ID
+      });
+    }
   }
 
   return items;
 }
 
-/**
- * 获取首页/频道列表（channelId: 1电影, 2连续剧, 3动漫, 4综艺纪录, 6短剧）
- */
-export async function getHome(channelId = 3, baseUrl = DEFAULT_BASE_URL) {
-  const url = channelId
-    ? resolveUrl(baseUrl, `/channel/${channelId}.html`)
-    : resolveUrl(baseUrl, "/");
-  const html = await fetchHtml(url);
-  return parseVodCards(html, baseUrl);
+function getHome(opts) {
+  var o = opts || {};
+  var page = (o.page && o.page > 0) ? parseInt(o.page, 10) : 1;
+  // 频道 3 为动漫；若支持分页则尝试拼分页参数，失败回退频道首页
+  var primaryUrl = page > 1
+    ? (SITE + '/channel/3-' + page + '.html')
+    : (SITE + '/channel/3.html');
+
+  return _get(primaryUrl, SITE + '/').then(function (html) {
+    var items = _parseCards(html);
+    if (items.length > 0 || page > 1) {
+      return items.length ? [{ title: '动漫更新', items: items }] : [];
+    }
+    return _get(SITE + '/', SITE + '/').then(function (homeHtml) {
+      var homeItems = _parseCards(homeHtml);
+      return homeItems.length ? [{ title: '热门推荐', items: homeItems }] : [];
+    });
+  }).catch(function () {
+    return [];
+  });
 }
 
-/**
- * 搜索影片
- */
-export async function search(keyword, baseUrl = DEFAULT_BASE_URL) {
-  const searchUrl = `${resolveUrl(baseUrl, "/search")}?k=${encodeURIComponent(
-    keyword
-  )}`;
-  const html = await fetchHtml(searchUrl);
-  return parseVodCards(html, baseUrl);
+function search(query, page, opts) {
+  var q = String(query || '').replace(/^\s+|\s+$/g, '');
+  if (!q) return Promise.resolve([]);
+
+  var searchUrl = SITE + '/search?k=' + encodeURIComponent(q);
+  return _get(searchUrl, SITE + '/').then(function (html) {
+    return _parseCards(html);
+  }).catch(function () {
+    return [];
+  });
 }
 
-/**
- * 获取详情页信息（线路 + 选集）
- */
-export async function getDetail(idOrUrl, baseUrl = DEFAULT_BASE_URL) {
-  const detailUrl = /^https?:\/\//i.test(idOrUrl)
-    ? idOrUrl
-    : resolveUrl(baseUrl, `/detail/${idOrUrl}.html`);
-  const html = await fetchHtml(detailUrl);
-
-  // 第 2 个 strong 为真实标题
-  const titleMatches = [
-    ...html.matchAll(
-      /<div\s+class="detail-title"[\s\S]*?>([\s\S]*?)<\/div>/i
-    ),
-  ];
-  let title = "";
-  if (titleMatches[0]) {
-    const strongs = [
-      ...titleMatches[0][1].matchAll(/<strong[^>]*>([\s\S]*?)<\/strong>/gi),
-    ].map((m) => stripTags(m[1]));
-    title = strongs[1] || strongs[0] || "";
+function _extractEpNumber(label, fallbackIdx) {
+  var s = String(label || '');
+  var m = s.match(/第\s*(\d+(?:\.\d+)?)\s*[集话話]/i)
+    || s.match(/\b(?:ep|episode)\s*0*(\d+(?:\.\d+)?)\b/i)
+    || s.match(/(?:^|[^\d])0*(\d+(?:\.\d+)?)(?:[^\d]|$)/);
+  if (m && m[1]) {
+    var n = parseFloat(m[1]);
+    if (!isNaN(n)) return n;
   }
+  return fallbackIdx + 1;
+}
 
-  const coverMatch = html.match(
-    /<div\s+class="detail-pic"[\s\S]*?data-original="([^"]+)"/i
-  );
-  const descMatch = html.match(
-    /<div\s+class="detail-desc"[\s\S]*?<p>([\s\S]*?)<\/p>/i
-  );
+function _parseEpisodesFromDetail(html, vodId) {
+  var episodes = [];
+  if (!html) return episodes;
 
-  // 解析线路名称
-  const sourceBlockMatch = html.match(
-    /<div\s+class="source-list-box-main">([\s\S]*?)<\/div>\s*<\/div>\s*<div\s+class="episode-list-box/i
-  );
-  const sources = [];
-  if (sourceBlockMatch) {
-    const srcMatches = [
-      ...sourceBlockMatch[1].matchAll(
-        /<a[^>]*class="[^"]*source-item[^"]*"[^>]*>([\s\S]*?)<\/a>/gi
-      ),
-    ];
-    for (const m of srcMatches) {
-      const labelMatch = m[1].match(
-        /<span\s+class="source-item-label"[^>]*>([\s\S]*?)<\/span>/i
-      );
-      sources.push(labelMatch ? stripTags(labelMatch[1]) : stripTags(m[1]));
+  // 提取选集容器 .episode-list-box-main 内的所有 .episode-list
+  var boxMatch = html.match(/<div\s+class="episode-list-box-main">([\s\S]*?)<\/div>\s*<\/div>\s*<script>/i);
+  var containerHtml = boxMatch ? boxMatch[1] : html;
+
+  var listRegex = /<div\s+class="episode-list"[^>]*>([\s\S]*?)<\/div>/gi;
+  var lm;
+  var firstListHtml = '';
+  while ((lm = listRegex.exec(containerHtml)) !== null) {
+    if (lm[1] && lm[1].indexOf('/play/') > -1) {
+      firstListHtml = lm[1];
+      break;
     }
   }
+  if (!firstListHtml) firstListHtml = containerHtml;
 
-  // 解析各线路对应的选集列表
-  const epListBlockMatch = html.match(
-    /<div\s+class="episode-list-box-main">([\s\S]*?)<\/div>\s*<\/div>\s*<script>/i
-  );
-  const playlist = [];
-  if (epListBlockMatch) {
-    const listMatches = [
-      ...epListBlockMatch[1].matchAll(
-        /<div\s+class="episode-list"[^>]*>([\s\S]*?)<\/div>/gi
-      ),
-    ];
-    listMatches.forEach((listMatch, idx) => {
-      const episodes = [];
-      const epMatches = [
-        ...listMatch[1].matchAll(
-          /<a\s+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi
-        ),
-      ];
-      for (const ep of epMatches) {
-        episodes.push({
-          name: stripTags(ep[2]) || "正片",
-          url: resolveUrl(baseUrl, ep[1]),
-        });
-      }
-      playlist.push({
-        sourceName: sources[idx] || `线路${idx + 1}`,
-        episodes,
-      });
+  var aRegex = /<a\s+href="(\/play\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  var am;
+  var idx = 0;
+  var seenUrls = {};
+  while ((am = aRegex.exec(firstListHtml)) !== null) {
+    var playPath = _decodeEntities(am[1]).replace(/^\s+|\s+$/g, '');
+    if (!playPath || seenUrls[playPath]) continue;
+    seenUrls[playPath] = 1;
+
+    var epLabel = _text(am[2]) || ('第' + (idx + 1) + '集');
+    var num = _extractEpNumber(epLabel, idx);
+
+    episodes.push({
+      id: String(vodId || '') + '_' + (idx + 1),
+      number: num,
+      title: epLabel,
+      url: playPath
     });
+    idx++;
   }
 
-  const vodIdMatch = detailUrl.match(/\/detail\/(\d+)\.html/);
-
-  return {
-    id: vodIdMatch ? vodIdMatch[1] : String(idOrUrl),
-    title,
-    cover: coverMatch ? resolveUrl(baseUrl, coverMatch[1]) : "",
-    description: descMatch ? stripTags(descMatch[1]) : "",
-    url: detailUrl,
-    playlist,
-  };
+  return episodes;
 }
 
-/**
- * 解析播放页，提取真实视频地址（.m3u8 / .mp4）
- */
-export async function getPlayUrl(playUrlOrPath, baseUrl = DEFAULT_BASE_URL) {
-  const playUrl = /^https?:\/\//i.test(playUrlOrPath)
-    ? playUrlOrPath
-    : resolveUrl(baseUrl, playUrlOrPath);
-  const html = await fetchHtml(playUrl);
+function getDetail(url, opts) {
+  var id = _extractVodId(url);
+  var detailPath = /^https?:\/\//i.test(String(url || ''))
+    ? String(url)
+    : (SITE + '/detail/' + id + '.html');
 
-  // 匹配 playSource.src
-  const srcMatch =
-    html.match(/playSource\s*=\s*\{[\s\S]*?src\s*:\s*["']([^"']+)["']/i) ||
-    html.match(/(https?:\/\/[^\s"'<>]+\.m3u8[^\s"'<>]*)/i) ||
-    html.match(/(https?:\/\/[^\s"'<>]+\.mp4[^\s"'<>]*)/i);
+  return _get(detailPath, SITE + '/').then(function (html) {
+    // 第 2 个 strong 为真实标题（奇数是水印）
+    var title = '';
+    var titleBox = html.match(/<div\s+class="detail-title"[^>]*>([\s\S]*?)<\/div>/i);
+    if (titleBox) {
+      var strongs = [];
+      var sRegex = /<strong[^>]*>([\s\S]*?)<\/strong>/gi;
+      var sm;
+      while ((sm = sRegex.exec(titleBox[1])) !== null) {
+        strongs.push(_text(sm[1]));
+      }
+      title = strongs[1] || strongs[0] || '';
+    }
+    if (!title) {
+      var hTitle = html.match(/<title>([^<]+)<\/title>/i);
+      if (hTitle) title = _text(hTitle[1].split('-')[0]);
+    }
 
-  if (!srcMatch) {
-    throw new Error(`未在播放页找到视频地址: ${playUrl}`);
-  }
+    var coverMatch = html.match(/<div\s+class="detail-pic"[\s\S]*?data-original="([^"]+)"/i);
+    var cover = coverMatch ? _absUrl(coverMatch[1], SITE) : null;
 
-  const streamUrl = decodeHtmlEntities(srcMatch[1]);
-  const isM3u8 = /\.m3u8(\?|$)/i.test(streamUrl);
+    var descMatch = html.match(/<div\s+class="detail-desc"[\s\S]*?<p>([\s\S]*?)<\/p>/i);
+    var desc = descMatch ? _text(descMatch[1]) : '';
 
-  return {
-    url: streamUrl,
-    type: isM3u8 ? "hls" : "mp4",
-    headers: {
-      "User-Agent": DEFAULT_HEADERS["User-Agent"],
-      Referer: `${baseUrl}/`,
-    },
-  };
+    var isCompleted = /已完结|全\d+[集话]/.test(html);
+    var episodes = _parseEpisodesFromDetail(html, id);
+
+    return {
+      id: id || String(url || ''),
+      title: title || ('影片 ' + id),
+      englishTitle: title || ('影片 ' + id),
+      subTitle: '',
+      url: '/detail/' + id + '.html',
+      cover: cover,
+      description: desc,
+      status: isCompleted ? 'completed' : 'ongoing',
+      genres: [],
+      studios: [],
+      type: 'anime',
+      sourceId: SOURCE_ID,
+      episodes: episodes,
+      year: null
+    };
+  });
 }
 
-export default {
-  id: "kekeys",
-  name: "可可影视",
-  getHome,
-  search,
-  getDetail,
-  getPlayUrl,
-};
+function getEpisodes(url, opts) {
+  return getDetail(url, opts).then(function (d) {
+    return (d && d.episodes) || [];
+  });
+}
+
+function getVideoSources(episodeUrl) {
+  var raw = String(episodeUrl || '').replace(/^\s+|\s+$/g, '');
+  if (!raw) return Promise.reject(new Error('可可影视: empty episode url'));
+
+  var playUrl = _absUrl(raw, SITE);
+  return _get(playUrl, SITE + '/').then(function (html) {
+    var m = html.match(/playSource\s*=\s*\{[\s\S]*?src\s*:\s*["']([^"']+)["']/i)
+      || html.match(/(https?:\/\/[^\s"'<>]+\.m3u8[^\s"'<>]*)/i)
+      || html.match(/(https?:\/\/[^\s"'<>]+\.mp4[^\s"'<>]*)/i);
+
+    if (!m || !m[1]) {
+      throw new Error('可可影视: stream url not found');
+    }
+
+    var streamUrl = _decodeEntities(m[1]).replace(/\\u002F/g, '/');
+    var isHls = /\.m3u8(\?|$)/i.test(streamUrl);
+
+    return [{
+      url: streamUrl,
+      quality: 'auto',
+      container: isHls ? 'hls' : 'mp4',
+      headers: {
+        'User-Agent': UA,
+        'Referer': SITE + '/'
+      }
+    }];
+  });
+}
