@@ -1,4 +1,4 @@
-// 可可影视 — Zangetsu provider (兼容搜索页 .search-result-item 与详情/播放)
+// 可可影视 — Zangetsu provider (带诊断输出版)
 
 var SOURCE_ID = (typeof __SOURCE_ID !== 'undefined' && __SOURCE_ID)
   ? String(__SOURCE_ID) : 'kekeys';
@@ -79,9 +79,25 @@ function _isNoiseTitle(t) {
   return false;
 }
 
-/**
- * 解析搜索结果页（<a href="/detail/xxx.html" class="search-result-item">）
- */
+function _makeDebugItem(tag, html) {
+  var len = html ? String(html).length : 0;
+  var titleM = html && String(html).match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  var pageTitle = titleM ? _text(titleM[1]).slice(0, 30) : '无title';
+  var detailCount = html ? (String(html).match(/\/detail\/\d+\.html/gi) || []).length : 0;
+  return {
+    id: 'debug_' + tag,
+    title: '[' + tag + '] 长度:' + len + ' 详情链:' + detailCount + ' (' + pageTitle + ')',
+    englishTitle: tag,
+    subTitle: '调试信息',
+    statusText: 'len=' + len,
+    cover: null,
+    url: '/detail/54478.html',
+    year: null,
+    type: 'anime',
+    sourceId: SOURCE_ID
+  };
+}
+
 function _parseSearchCards(html) {
   var items = [];
   if (!html) return items;
@@ -138,9 +154,6 @@ function _parseSearchCards(html) {
   return items;
 }
 
-/**
- * 解析通用卡片列表（首页 / 频道兜底）
- */
 function _parseGeneralCards(html) {
   var searchStyle = _parseSearchCards(html);
   if (searchStyle.length > 0) return searchStyle;
@@ -245,7 +258,13 @@ function getHome(opts) {
     }
     return _get(SITE + '/channel/3.html', SITE + '/').then(function (aniHtml) {
       var aniItems = _parseGeneralCards(aniHtml);
-      return aniItems.length ? [{ title: '动漫更新', items: aniItems }] : [];
+      if (aniItems.length > 0) {
+        return [{ title: '动漫更新', items: aniItems }];
+      }
+      return [{
+        title: '调试输出',
+        items: [_makeDebugItem('HOME', homeHtml), _makeDebugItem('CH3', aniHtml)]
+      }];
     });
   }).catch(function () {
     return [];
@@ -257,7 +276,6 @@ function search(query, page, opts) {
   var p = (page && page > 0) ? parseInt(page, 10) : 1;
   if (!q) return Promise.resolve([]);
 
-  // 先请求一次首页，提取页面中隐藏搜索表单的 t 值（若存在）
   return _get(SITE + '/', SITE + '/').then(function (homeHtml) {
     var tMatch = homeHtml && homeHtml.match(/name=["']t["'][^>]*value=["']([^"']+)["']/i);
     var tParam = (tMatch && tMatch[1]) ? ('&t=' + encodeURIComponent(tMatch[1])) : '';
@@ -267,14 +285,15 @@ function search(query, page, opts) {
     return _get(searchUrl, SITE + '/').then(function (html) {
       var list = _parseSearchCards(html);
       if (list.length > 0) return list;
-      // 若带 t 参数无结果，再试不带 t 参数直接请求
       if (tParam) {
         var fallbackUrl = SITE + '/search?k=' + encodeURIComponent(q) + pageParam;
         return _get(fallbackUrl, SITE + '/').then(function (fbHtml) {
-          return _parseGeneralCards(fbHtml);
+          var fbList = _parseGeneralCards(fbHtml);
+          return fbList.length ? fbList : [_makeDebugItem('SEARCH', fbHtml || html)];
         });
       }
-      return _parseGeneralCards(html);
+      var genList = _parseGeneralCards(html);
+      return genList.length ? genList : [_makeDebugItem('SEARCH', html)];
     });
   }).catch(function () {
     return [];
