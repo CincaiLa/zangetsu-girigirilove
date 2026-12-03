@@ -15,7 +15,7 @@ function getInfo() {
     baseUrl: SITE,
     logo: STATIC_HOST + '/vod_pc_static_kkdy/images/favicon.ico?ver=2342423',
     type: 'anime',
-    version: '1.0.0'
+    version: '1.0.1'
   };
 }
 
