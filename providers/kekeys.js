@@ -1,4 +1,4 @@
-// 可可影视 — Zangetsu provider (带诊断输出版)
+// 可可影视 — Zangetsu provider (已移除调试输出，带完整请求头)
 
 var SOURCE_ID = (typeof __SOURCE_ID !== 'undefined' && __SOURCE_ID)
   ? String(__SOURCE_ID) : 'kekeys';
@@ -23,6 +23,8 @@ function _get(url, ref) {
   return fetch(url, {
     headers: {
       'User-Agent': UA,
+      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
       'Referer': ref || (SITE + '/')
     },
     timeoutMs: 10000
@@ -79,28 +81,9 @@ function _isNoiseTitle(t) {
   return false;
 }
 
-function _makeDebugItem(tag, html) {
-  var len = html ? String(html).length : 0;
-  var titleM = html && String(html).match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-  var pageTitle = titleM ? _text(titleM[1]).slice(0, 30) : '无title';
-  var detailCount = html ? (String(html).match(/\/detail\/\d+\.html/gi) || []).length : 0;
-  return {
-    id: 'debug_' + tag,
-    title: '[' + tag + '] 长度:' + len + ' 详情链:' + detailCount + ' (' + pageTitle + ')',
-    englishTitle: tag,
-    subTitle: '调试信息',
-    statusText: 'len=' + len,
-    cover: null,
-    url: '/detail/54478.html',
-    year: null,
-    type: 'anime',
-    sourceId: SOURCE_ID
-  };
-}
-
 function _parseSearchCards(html) {
   var items = [];
-  if (!html) return items;
+  if (!html || html.indexOf('Protected by cdndefend') > -1) return items;
 
   var seen = {};
   var itemRegex = /<a\s+href=["'](\/detail\/(\d+)\.html)["'][^>]*class=["'][^"']*search-result-item[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi;
@@ -159,7 +142,7 @@ function _parseGeneralCards(html) {
   if (searchStyle.length > 0) return searchStyle;
 
   var items = [];
-  if (!html) return items;
+  if (!html || html.indexOf('Protected by cdndefend') > -1) return items;
 
   var seen = {};
   var linkRegex = /href=["'](\/detail\/(\d+)\.html)["']/gi;
@@ -258,13 +241,7 @@ function getHome(opts) {
     }
     return _get(SITE + '/channel/3.html', SITE + '/').then(function (aniHtml) {
       var aniItems = _parseGeneralCards(aniHtml);
-      if (aniItems.length > 0) {
-        return [{ title: '动漫更新', items: aniItems }];
-      }
-      return [{
-        title: '调试输出',
-        items: [_makeDebugItem('HOME', homeHtml), _makeDebugItem('CH3', aniHtml)]
-      }];
+      return aniItems.length ? [{ title: '动漫更新', items: aniItems }] : [];
     });
   }).catch(function () {
     return [];
@@ -288,12 +265,10 @@ function search(query, page, opts) {
       if (tParam) {
         var fallbackUrl = SITE + '/search?k=' + encodeURIComponent(q) + pageParam;
         return _get(fallbackUrl, SITE + '/').then(function (fbHtml) {
-          var fbList = _parseGeneralCards(fbHtml);
-          return fbList.length ? fbList : [_makeDebugItem('SEARCH', fbHtml || html)];
+          return _parseGeneralCards(fbHtml);
         });
       }
-      var genList = _parseGeneralCards(html);
-      return genList.length ? genList : [_makeDebugItem('SEARCH', html)];
+      return _parseGeneralCards(html);
     });
   }).catch(function () {
     return [];
