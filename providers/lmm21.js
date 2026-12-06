@@ -12,7 +12,7 @@ function getInfo() {
     baseUrl: SITE,
     logo: 'icons/lmm21.png',
     type: 'anime',
-    version: '1.0.1'
+    version: '1.0.3'
   };
 }
 
@@ -79,10 +79,10 @@ function _parseVideoBoxItems(html) {
   if (!html) return items;
 
   var seen = {};
-  var boxRegex = /<div\s+class=["'][^"']*video-img-box[^"']*["'][^>]*>([\s\S]*?)<\/div>\s*<\/div>/gi;
+  var startRegex = /<div\s+class=["'][^"']*video-img-box[^"']*["'][^>]*>/gi;
   var m;
-  while ((m = boxRegex.exec(html)) !== null) {
-    var block = m[1];
+  while ((m = startRegex.exec(html)) !== null) {
+    var block = html.slice(m.index, Math.min(html.length, m.index + 1600));
     var hrefM = block.match(/href=["'](\/detail\/\d+\.html)["']/i);
     if (!hrefM || !hrefM[1]) continue;
 
@@ -289,30 +289,117 @@ function getEpisodes(url, opts) {
   });
 }
 
+function _b64DecodeSimple(str) {
+  var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  var s = String(str || '').replace(/[^A-Za-z0-9\+\/=]/g, '');
+  var out = '';
+  var i = 0;
+  while (i < s.length) {
+    var e1 = chars.indexOf(s.charAt(i++));
+    var e2 = chars.indexOf(s.charAt(i++));
+    var c3 = s.charAt(i++);
+    var c4 = s.charAt(i++);
+    var e3 = c3 === '=' ? 64 : chars.indexOf(c3);
+    var e4 = c4 === '=' ? 64 : chars.indexOf(c4);
+    if (e1 < 0 || e2 < 0) break;
+    out += String.fromCharCode((e1 << 2) | (e2 >> 4));
+    if (e3 < 64 && e3 >= 0) {
+      out += String.fromCharCode(((e2 & 15) << 4) | (e3 >> 2));
+    }
+    if (e4 < 64 && e4 >= 0) {
+      out += String.fromCharCode(((e3 & 3) << 6) | e4);
+    }
+  }
+  return out;
+}
+
+function _extractStreamFromText(text) {
+  var raw = String(text || '');
+  if (!raw) return '';
+
+  var cleaned = _decodeEntities(raw)
+    .replace(/\\\//g, '/')
+    .replace(/\\u002F/gi, '/')
+    .replace(/\\u003A/gi, ':')
+    .replace(/\\u003F/gi, '?')
+    .replace(/\\u0026/gi, '&')
+    .replace(/\\u003D/gi, '=');
+
+  var m = cleaned.match(/["']?(?:url|src|play_url|video_url|m3u8)["']?\s*[:=]\s*["'](https?:\/\/[^"'\s<>]+\.(?:m3u8|mp4)[^"'\s<>]*)["']/i)
+    || cleaned.match(/(https?:\/\/[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*)/i)
+    || cleaned.match(/(https?:\/\/[^\s"'<>\\]+\.mp4[^\s"'<>\\]*)/i);
+
+  if (m && m[1]) {
+    return m[1].replace(/^\s+|\s+$/g, '');
+  }
+  return '';
+}
+
 function getVideoSources(episodeUrl) {
   var playUrl = _absUrl(episodeUrl, SITE);
   if (!playUrl) return Promise.reject(new Error('LMM21: empty episode url'));
 
   return _get(playUrl, SITE + '/').then(function (html) {
-    var m = html.match(/["']?(?:url|src|play_url)["']?\s*[:=]\s*["'](https?:\/\/[^"']+\.m3u8[^"']*)["']/i)
-      || html.match(/(https?:\/\/[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*)/i)
-      || html.match(/(https?:\/\/[^\s"'<>\\]+\.mp4[^\s"'<>\\]*)/i);
-
-    if (!m || !m[1]) {
-      throw new Error('LMM21: stream url not found');
+    var direct = _extractStreamFromText(html);
+    if (direct) {
+      var isDirectHls = /\.m3u8(\?|$)/i.test(direct);
+      return [{
+        url: direct,
+        quality: 'auto',
+        container: isDirectHls ? 'hls' : 'mp4',
+        headers: {
+          'User-Agent': UA,
+          'Referer': playUrl
+        }
+      }];
     }
 
-    var streamUrl = _decodeEntities(m[1]).replace(/\\\//g, '/').replace(/\\u002F/g, '/');
-    var isHls = /\.m3u8(\?|$)/i.test(streamUrl);
+    var playerM = html.match(/player_[a-zA-Z0-9_]+\s*=\s*(\{[\s\S]*?\})\s*;?/i);
+    if (!playerM || !playerM[1]) {
+      throw new Error('LMM21: player_aaaa not found');
+    }
 
-    return [{
-      url: streamUrl,
-      quality: 'auto',
-      container: isHls ? 'hls' : 'mp4',
-      headers: {
-        'User-Agent': UA,
-        'Referer': SITE + '/'
+    var block = playerM[1];
+    var urlM = block.match(/["']url["']\s*:\s*["']([^"']*)["']/i);
+    var fromM = block.match(/["']from["']\s*:\s*["']([^"']*)["']/i);
+    var encM = block.match(/["']encrypt["']\s*:\s*["']?(\d+)["']?/i);
+
+    var playUrlVal = urlM && urlM[1] ? urlM[1].replace(/\\\//g, '/') : '';
+    var playFrom = fromM && fromM[1] ? fromM[1] : 'vxdev';
+    var encrypt = encM && encM[1] ? String(encM[1]) : '0';
+
+    if (!playUrlVal) {
+      throw new Error('LMM21: empty play url in player_aaaa');
+    }
+
+    try {
+      if (encrypt === '1') {
+        playUrlVal = decodeURIComponent(playUrlVal);
+      } else if (encrypt === '2') {
+        playUrlVal = decodeURIComponent(_b64DecodeSimple(playUrlVal));
       }
-    }];
+    } catch (e) {}
+
+    var boxUrl = 'https://yun.92cj.com/yunbox/?type=' + encodeURIComponent(playFrom)
+      + '&vid=' + encodeURIComponent(playUrlVal)
+      + '&referer=' + encodeURIComponent(playUrl);
+
+    return _get(boxUrl, playUrl).then(function (boxHtml) {
+      var streamUrl = _extractStreamFromText(boxHtml);
+      if (!streamUrl) {
+        throw new Error('LMM21: stream url not found in yunbox');
+      }
+
+      var isHls = /\.m3u8(\?|$)/i.test(streamUrl);
+      return [{
+        url: streamUrl,
+        quality: 'auto',
+        container: isHls ? 'hls' : 'mp4',
+        headers: {
+          'User-Agent': UA,
+          'Referer': boxUrl
+        }
+      }];
+    });
   });
 }
