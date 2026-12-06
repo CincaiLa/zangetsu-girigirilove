@@ -11,6 +11,16 @@
       "file": "providers/girigirilove.js",
       "logo": "icons/girigirilove.png",
       "nsfw": false
+    },
+    {
+      "id": "lmm21",
+      "name": "LMM21",
+      "version": "1.0.0",
+      "type": "anime",
+      "lang": "zh",
+      "file": "providers/lmm21.js",
+      "logo": "icons/lmm21.ico",
+      "nsfw": false
     }
   ]
 }
