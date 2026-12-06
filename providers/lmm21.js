@@ -10,9 +10,9 @@ function getInfo() {
     name: 'LMM21',
     lang: 'zh',
     baseUrl: SITE,
-    logo: SITE + '/favicon.ico',
+    logo: 'icons/lmm21.png',
     type: 'anime',
-    version: '1.0.0'
+    version: '1.0.1'
   };
 }
 
@@ -65,71 +65,103 @@ function _absUrl(u, base) {
 function _isNoiseTitle(t) {
   var s = String(t || '').replace(/^\s+|\s+$/g, '');
   if (!s || s.length > 80) return true;
-  if (/lmm21|首页|电影|连续剧|动漫|综艺|短剧|排行榜|留言|下载|查看更多|立即播放/i.test(s)) {
+  if (/^(?:更新至\d+[话集]|全\d+[话集](?:,已完结)?|HD高清|未更新|\d+(?:\.\d+)?分)$/i.test(s)) {
+    return true;
+  }
+  if (/lmm21|路漫漫|首页|电影|连续剧|动漫|综艺|短剧|排行榜|留言|下载|查看更多|立即播放|最新番剧|热门影片|影片专题|今日更新/i.test(s)) {
     return true;
   }
   return false;
 }
 
-function _parseItems(html) {
+function _parseVideoBoxItems(html) {
   var items = [];
   if (!html) return items;
 
   var seen = {};
-  var linkRegex = /<a[^>]+href=["']([^"']*(?:detail|vod|play|show|bangumi)[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  var boxRegex = /<div\s+class=["'][^"']*video-img-box[^"']*["'][^>]*>([\s\S]*?)<\/div>\s*<\/div>/gi;
+  var m;
+  while ((m = boxRegex.exec(html)) !== null) {
+    var block = m[1];
+    var hrefM = block.match(/href=["'](\/detail\/\d+\.html)["']/i);
+    if (!hrefM || !hrefM[1]) continue;
+
+    var href = _decodeEntities(hrefM[1]).replace(/^\s+|\s+$/g, '');
+    if (seen[href]) continue;
+
+    var title = '';
+    var hTitleM = block.match(/<h6[^>]*class=["'][^"']*title[^"']*["'][^>]*>([\s\S]*?)<\/h6>/i);
+    if (hTitleM && hTitleM[1]) {
+      title = _text(hTitleM[1]);
+    }
+    if (!title || _isNoiseTitle(title)) continue;
+
+    var cover = null;
+    var dataSrcM = block.match(/data-src=["']([^"']+)["']/i);
+    if (dataSrcM && dataSrcM[1] && dataSrcM[1].indexOf('placeholder-') === -1) {
+      cover = _absUrl(dataSrcM[1], SITE);
+    }
+
+    var labelM = block.match(/<span\s+class=["']label["'][^>]*>([\s\S]*?)<\/span>/i);
+    var statusText = labelM ? _text(labelM[1]) : '';
+
+    seen[href] = 1;
+    items.push({
+      id: href,
+      title: title,
+      englishTitle: title,
+      subTitle: statusText,
+      statusText: statusText,
+      cover: cover,
+      url: _absUrl(href, SITE) || href,
+      year: null,
+      type: 'anime',
+      sourceId: SOURCE_ID
+    });
+  }
+
+  return items;
+}
+
+function _parseFallbackDetailItems(html) {
+  var items = [];
+  if (!html) return items;
+
+  var seen = {};
+  var linkRegex = /<a[^>]+href=["'](\/detail\/\d+\.html)["'][^>]*>([\s\S]*?)<\/a>/gi;
   var m;
   while ((m = linkRegex.exec(html)) !== null) {
     var href = _decodeEntities(m[1]).replace(/^\s+|\s+$/g, '');
-    if (!href || href === '#' || href.indexOf('javascript:') === 0) continue;
+    if (seen[href]) continue;
 
-    var key = href.split('?')[0];
-    if (seen[key]) continue;
-
-    var start = Math.max(0, m.index - 600);
-    var end = Math.min(html.length, m.index + 900);
+    var start = Math.max(0, m.index - 500);
+    var end = Math.min(html.length, m.index + 800);
     var snippet = html.slice(start, end);
 
     var title = '';
-    var titleAttr = m[0].match(/(?:title|alt)=["']([^"']+)["']/i);
-    if (titleAttr && titleAttr[1] && !_isNoiseTitle(titleAttr[1])) {
-      title = _text(titleAttr[1]);
+    var hTitleM = snippet.match(/<h6[^>]*class=["'][^"']*title[^"']*["'][^>]*>([\s\S]*?)<\/h6>/i);
+    if (hTitleM && hTitleM[1]) {
+      title = _text(hTitleM[1]);
     }
     if (!title) {
-      var innerText = _text(m[2]);
-      if (innerText && !_isNoiseTitle(innerText)) {
-        title = innerText;
-      }
+      var cand = _text(m[2]);
+      if (cand && !_isNoiseTitle(cand)) title = cand;
     }
-    if (!title) {
-      var altInBlock = snippet.match(/(?:title|alt)=["']([^"']+)["']/i);
-      if (altInBlock && altInBlock[1] && !_isNoiseTitle(altInBlock[1])) {
-        title = _text(altInBlock[1]);
-      }
-    }
-    if (!title) continue;
+    if (!title || _isNoiseTitle(title)) continue;
 
     var cover = null;
-    var picMatches = snippet.match(/(?:data-original|data-src|data-bg|src)=["']([^"']+)["']/gi) || [];
-    for (var i = 0; i < picMatches.length; i++) {
-      var um = picMatches[i].match(/=["']([^"']+)["']/);
-      if (um && um[1]) {
-        var u = um[1];
-        if (
-          u.indexOf('logo') === -1 &&
-          u.indexOf('loading') === -1 &&
-          u.indexOf('avatar') === -1 &&
-          u.indexOf('favicon') === -1 &&
-          u.indexOf('blank') === -1
-        ) {
-          cover = _absUrl(u, SITE);
-          break;
-        }
+    var picM = snippet.match(/data-src=["']([^"']+)["']/i)
+      || snippet.match(/<img[^>]+src=["']([^"']+)["']/i);
+    if (picM && picM[1]) {
+      var u = picM[1];
+      if (u.indexOf('placeholder-') === -1 && u.indexOf('logo.png') === -1) {
+        cover = _absUrl(u, SITE);
       }
     }
 
-    seen[key] = 1;
+    seen[href] = 1;
     items.push({
-      id: key,
+      id: href,
       title: title,
       englishTitle: title,
       subTitle: '',
@@ -143,6 +175,12 @@ function _parseItems(html) {
   }
 
   return items;
+}
+
+function _parseItems(html) {
+  var list = _parseVideoBoxItems(html);
+  if (list.length > 0) return list;
+  return _parseFallbackDetailItems(html);
 }
 
 function getHome(opts) {
@@ -159,10 +197,11 @@ function search(query, page, opts) {
   var p = (page && page > 0) ? parseInt(page, 10) : 1;
   if (!q) return Promise.resolve([]);
 
+  var pageQuery = p > 1 ? ('&page=' + p) : '';
   var candidates = [
-    SITE + '/index.php/vod/search.html?wd=' + encodeURIComponent(q) + (p > 1 ? ('&page=' + p) : ''),
-    SITE + '/search.html?wd=' + encodeURIComponent(q) + (p > 1 ? ('&page=' + p) : ''),
-    SITE + '/search?q=' + encodeURIComponent(q)
+    SITE + '/vod/search.html?wd=' + encodeURIComponent(q) + pageQuery,
+    SITE + '/index.php/vod/search.html?wd=' + encodeURIComponent(q) + pageQuery,
+    SITE + '/search.html?wd=' + encodeURIComponent(q) + pageQuery
   ];
 
   function tryIdx(idx) {
@@ -200,9 +239,9 @@ function getDetail(url, opts) {
     }
 
     var cover = null;
-    var imgMatch = html.match(/(?:data-original|data-src)["']?\s*[:=]\s*["']([^"']+\.(?:jpg|jpeg|png|webp)[^"']*)["']/i)
+    var imgMatch = html.match(/data-src=["']([^"']+\.(?:jpg|jpeg|png|webp)[^"']*)["']/i)
       || html.match(/<img[^>]+src=["']([^"']+\.(?:jpg|jpeg|png|webp)[^"']*)["']/i);
-    if (imgMatch && imgMatch[1]) {
+    if (imgMatch && imgMatch[1] && imgMatch[1].indexOf('placeholder-') === -1) {
       cover = _absUrl(imgMatch[1], SITE);
     }
 
