@@ -12,7 +12,7 @@ function getInfo() {
     baseUrl: SITE,
     logo: 'icons/lmm21.png',
     type: 'anime',
-    version: '1.0.3'
+    version: '1.0.6'
   };
 }
 
@@ -238,47 +238,85 @@ function getDetail(url, opts) {
       if (tTag) title = _text(tTag[1].split(/[-_|]/)[0]);
     }
 
+    var subTitle = '';
+    var h2 = html.match(/<h2[^>]*class=["'][^"']*video-subtitle[^"']*["'][^>]*>([\s\S]*?)<\/h2>/i);
+    if (h2 && h2[1]) subTitle = _text(h2[1]);
+
     var cover = null;
-    var imgMatch = html.match(/data-src=["']([^"']+\.(?:jpg|jpeg|png|webp)[^"']*)["']/i)
-      || html.match(/<img[^>]+src=["']([^"']+\.(?:jpg|jpeg|png|webp)[^"']*)["']/i);
+    var picBox = html.match(/<div\s+class=["']module-item-pic["'][^>]*>([\s\S]*?)<\/div>/i);
+    var imgScope = (picBox && picBox[1]) ? picBox[1] : html;
+    var imgMatch = imgScope.match(/data-src=["']([^"']+)["']/i)
+      || imgScope.match(/<img[^>]+src=["']([^"']+)["']/i);
     if (imgMatch && imgMatch[1] && imgMatch[1].indexOf('placeholder-') === -1) {
       cover = _absUrl(imgMatch[1], SITE);
     }
 
+    var desc = '';
+    var descM = html.match(/<span\s+class=["']content-text[^"']*["'][^>]*>([\s\S]*?)<\/span>/i);
+    if (descM && descM[1]) desc = _text(descM[1]);
+
+    var year = null;
+    var yearM = html.match(/\/year\/(\d{4})\.html/i) || html.match(/上市于\s*(\d{4})/);
+    if (yearM && yearM[1]) year = parseInt(yearM[1], 10);
+
+    var genres = [];
+    var classRegex = /\/vod\/show\/class\/[^/]+\/id\/\d+\.html[^>]*><span>([^<]+)<\/span>/gi;
+    var cm;
+    while ((cm = classRegex.exec(html)) !== null) {
+      var g = _text(cm[1]);
+      if (g && genres.indexOf(g) === -1) genres.push(g);
+    }
+
     var episodes = [];
-    var seenEp = {};
-    var epRegex = /<a[^>]+href=["']([^"']*(?:play|ep|watch)[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
-    var em;
+    var seenHref = {};
+    var roadRegex = /<div[^>]*class=["'][^"']*module-player-list[^"']*["'][^>]*>([\s\S]*?)<\/div>\s*<\/div>\s*<\/div>/gi;
+    var rm;
+    var scopes = [];
+    while ((rm = roadRegex.exec(html)) !== null) {
+      if (rm[1]) scopes.push(rm[1]);
+    }
+    if (!scopes.length) {
+      var plM = html.match(/<div\s+class=["']playlist["'][^>]*>([\s\S]*?)<\/div>\s*<\/section>/i);
+      if (plM && plM[1]) scopes.push(plM[1]);
+    }
+
     var idx = 0;
-    while ((em = epRegex.exec(html)) !== null) {
-      var epHref = _absUrl(_decodeEntities(em[1]), SITE);
-      if (!epHref || seenEp[epHref]) continue;
-      seenEp[epHref] = 1;
-      var epTitle = _text(em[2]) || ('第' + (idx + 1) + '集');
-      episodes.push({
-        id: String(idx + 1),
-        number: _extractEpNumber(epTitle, idx),
-        title: epTitle,
-        url: epHref
-      });
-      idx++;
+    for (var s = 0; s < scopes.length; s++) {
+      var contentM = scopes[s].match(/<div[^>]*class=["'][^"']*scroll-content[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+      var epScope = (contentM && contentM[1]) ? contentM[1] : scopes[s];
+      var epRegex = /<a[^>]+href=["'](\/play\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+      var em;
+      while ((em = epRegex.exec(epScope)) !== null) {
+        var epHref = _absUrl(_decodeEntities(em[1]), SITE);
+        if (!epHref || seenHref[epHref]) continue;
+        seenHref[epHref] = 1;
+
+        var epTitle = _text(em[2]) || ('第' + (idx + 1) + '集');
+        episodes.push({
+          id: String(idx + 1),
+          number: _extractEpNumber(epTitle, idx),
+          title: epTitle,
+          url: epHref
+        });
+        idx++;
+      }
     }
 
     return {
       id: pageUrl,
       title: title || '未知片名',
       englishTitle: title || '未知片名',
-      subTitle: '',
+      subTitle: subTitle,
       url: pageUrl,
       cover: cover,
-      description: '',
+      description: desc,
       status: 'unknown',
-      genres: [],
+      genres: genres,
       studios: [],
       type: 'anime',
       sourceId: SOURCE_ID,
       episodes: episodes,
-      year: null
+      year: year
     };
   });
 }
@@ -387,7 +425,7 @@ function getVideoSources(episodeUrl) {
     return _get(boxUrl, playUrl).then(function (boxHtml) {
       var streamUrl = _extractStreamFromText(boxHtml);
       if (!streamUrl) {
-        throw new Error('LMM21: stream url not found in yunbox');
+        throw new Error('LMM21: yunbox requires webview (no direct stream in HTML)');
       }
 
       var isHls = /\.m3u8(\?|$)/i.test(streamUrl);
