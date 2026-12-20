@@ -12,7 +12,7 @@ function getInfo() {
     baseUrl: SITE,
     logo: 'icons/lmm21.png',
     type: 'anime',
-    version: '1.0.6'
+    version: '1.0.7'
   };
 }
 
@@ -228,6 +228,59 @@ function _extractEpNumber(label, fallbackIdx) {
   return fallbackIdx + 1;
 }
 
+function _collectEpisodesFromHtml(html) {
+  var episodes = [];
+  var seenHref = {};
+  var scopes = [];
+
+  // 1. 优先提取所有 scroll-content 选集块
+  var scrollRegex = /<div[^>]*class=["'][^"']*scroll-content[^"']*["'][^>]*>([\s\S]*?)<\/div>/gi;
+  var sm;
+  while ((sm = scrollRegex.exec(html)) !== null) {
+    if (sm[1] && sm[1].indexOf('/play/') !== -1) {
+      scopes.push(sm[1]);
+    }
+  }
+
+  // 2. 兜底：若结构变化，再尝试 playlist 容器
+  if (!scopes.length) {
+    var plRegex = /<div[^>]*class=["'][^"']*playlist[^"']*["'][^>]*>([\s\S]*?)<\/section>/gi;
+    var pm;
+    while ((pm = plRegex.exec(html)) !== null) {
+      if (pm[1] && pm[1].indexOf('/play/') !== -1) {
+        scopes.push(pm[1]);
+      }
+    }
+  }
+
+  // 3. 最终兜底：整页匹配 /play/数字_数字_数字.html
+  if (!scopes.length) {
+    scopes.push(html);
+  }
+
+  var idx = 0;
+  for (var s = 0; s < scopes.length; s++) {
+    var epRegex = /<a[^>]+href=["'](\/play\/\d+_\d+_\d+\.html)["'][^>]*>([\s\S]*?)<\/a>/gi;
+    var em;
+    while ((em = epRegex.exec(scopes[s])) !== null) {
+      var epHref = _absUrl(_decodeEntities(em[1]), SITE);
+      if (!epHref || seenHref[epHref]) continue;
+      seenHref[epHref] = 1;
+
+      var epTitle = _text(em[2]) || ('第' + (idx + 1) + '集');
+      episodes.push({
+        id: String(idx + 1),
+        number: _extractEpNumber(epTitle, idx),
+        title: epTitle,
+        url: epHref
+      });
+      idx++;
+    }
+  }
+
+  return episodes;
+}
+
 function getDetail(url, opts) {
   var pageUrl = _absUrl(url, SITE) || (SITE + '/');
   return _get(pageUrl, SITE + '/').then(function (html) {
@@ -267,40 +320,7 @@ function getDetail(url, opts) {
       if (g && genres.indexOf(g) === -1) genres.push(g);
     }
 
-    var episodes = [];
-    var seenHref = {};
-    var roadRegex = /<div[^>]*class=["'][^"']*module-player-list[^"']*["'][^>]*>([\s\S]*?)<\/div>\s*<\/div>\s*<\/div>/gi;
-    var rm;
-    var scopes = [];
-    while ((rm = roadRegex.exec(html)) !== null) {
-      if (rm[1]) scopes.push(rm[1]);
-    }
-    if (!scopes.length) {
-      var plM = html.match(/<div\s+class=["']playlist["'][^>]*>([\s\S]*?)<\/div>\s*<\/section>/i);
-      if (plM && plM[1]) scopes.push(plM[1]);
-    }
-
-    var idx = 0;
-    for (var s = 0; s < scopes.length; s++) {
-      var contentM = scopes[s].match(/<div[^>]*class=["'][^"']*scroll-content[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
-      var epScope = (contentM && contentM[1]) ? contentM[1] : scopes[s];
-      var epRegex = /<a[^>]+href=["'](\/play\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
-      var em;
-      while ((em = epRegex.exec(epScope)) !== null) {
-        var epHref = _absUrl(_decodeEntities(em[1]), SITE);
-        if (!epHref || seenHref[epHref]) continue;
-        seenHref[epHref] = 1;
-
-        var epTitle = _text(em[2]) || ('第' + (idx + 1) + '集');
-        episodes.push({
-          id: String(idx + 1),
-          number: _extractEpNumber(epTitle, idx),
-          title: epTitle,
-          url: epHref
-        });
-        idx++;
-      }
-    }
+    var episodes = _collectEpisodesFromHtml(html);
 
     return {
       id: pageUrl,
