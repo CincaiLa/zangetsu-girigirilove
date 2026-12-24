@@ -15,13 +15,13 @@
     {
       "id": "ikanpp",
       "name": "iKanPP",
-      "lang": "zh",
-      "type": "anime",
       "version": "1.0.0",
+      "type": "anime",
+      "lang": "zh",
       "baseUrl": "https://www.ikanpp.com",
-      "script": "providers/ikanpp.js",
+      "file": "providers/ikanpp.js",
       "logo": "icons/ikanpp.ico",
-      "icon": "icons/ikanpp.ico"
-}
+      "nsfw": false
+    }
   ]
 }
