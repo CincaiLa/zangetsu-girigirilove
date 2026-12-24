@@ -8,7 +8,7 @@ function getInfo() {
     baseUrl: SITE,
     logo: SITE + '/favicon.ico',
     type: 'anime',
-    version: '1.0.8'
+    version: '1.0.9'
   };
 }
 
@@ -108,8 +108,21 @@ function _titleFromSlug(urlOrHref) {
   }
 }
 
+function _cleanTitle(raw) {
+  var t = _text(raw || '');
+  if (!t) return '';
+  t = t
+    .replace(/\s*[—–\-|｜]\s*iKanPP.*$/i, '')
+    .replace(/^iKanPP\s*[—–\-|｜]\s*/i, '')
+    .replace(/\(\d{4}\)\s*全?\d+集.*$/i, '')
+    .trim();
+  if (/爱看片片|海外华人影视聚合/i.test(t)) return '';
+  return t;
+}
+
 function _extractCover(block) {
   var patterns = [
+    /<img[^>]+class=["'][^"']*ik-card-img[^"']*["'][^>]*src=["']([^"']+)["']/i,
     /property=["']og:image["'][^>]*content=["']([^"']+)["']/i,
     /content=["']([^"']+)["'][^>]*property=["']og:image["']/i,
     /data-src=["']([^"']+)["']/i,
@@ -138,13 +151,14 @@ function _parseTitleLinks(html) {
     var href = m[1].replace(/&amp;/g, '&').trim();
     if (seen[href]) continue;
 
-    var start = Math.max(0, m.index - 500);
-    var end = Math.min(html.length, m.index + 800);
+    var start = Math.max(0, m.index - 900);
+    var end = Math.min(html.length, m.index + 1200);
     var block = html.slice(start, end);
 
-    var titleM = block.match(/alt=["']([^"']{1,80})["']/i)
+    var titleM = block.match(/<img[^>]+alt=["']([^"']{1,80})["']/i)
+      || block.match(/aria-label=["']查看\s*([^"']{1,80})\s*详情["']/i)
       || block.match(/title=["']([^"']{1,80})["']/i);
-    var title = _text(titleM ? titleM[1] : '');
+    var title = _cleanTitle(titleM ? titleM[1] : '');
     if (!title || /^(立即播放|播放|详情|查看更多|搜索|首页)$/i.test(title) || title.length > 80) {
       title = _titleFromSlug(href) || href;
     }
@@ -156,7 +170,7 @@ function _parseTitleLinks(html) {
       title: title,
       url: _abs(href),
       cover: cover,
-      coverHeaders: cover ? { Referer: SITE + '/' } : undefined,
+      coverHeaders: cover ? { 'Referer': '', 'Referrer-Policy': 'no-referrer' } : undefined,
       type: 'anime',
       sourceId: SOURCE_ID
     });
@@ -246,15 +260,19 @@ function getDetail(url) {
     var html = pair[0].text || '';
     var linesJson = _parseJson(pair[1].text || '');
 
+    var ogTitle = html.match(/property=["']og:title["'][^>]*content=["']([^"']+)["']/i);
     var h1 = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
-    var title = _text(h1 ? h1[1] : '');
-    if (!title || /iKanPP/i.test(title)) {
-      title = _titleFromSlug(pageUrl) || titleId || '未知片名';
-    }
+    var title = _cleanTitle(h1 ? h1[1] : '')
+      || _cleanTitle(ogTitle ? ogTitle[1] : '')
+      || _titleFromSlug(pageUrl)
+      || titleId
+      || '未知片名';
 
     var cover = _extractCover(html);
     var descM = html.match(/<p[^>]*class=["'][^"']*text-white\/85[^"']*["'][^>]*>([\s\S]*?)<\/p>/i)
       || html.match(/name=["']description["'][^>]*content=["']([^"']+)["']/i);
+    var desc = _text(descM ? descM[1] : '');
+    if (/爱看片片|海外华人影视聚合/i.test(desc)) desc = '';
 
     var line = _pickBestLine(linesJson && linesJson.lines);
     var episodes = [];
@@ -277,8 +295,8 @@ function getDetail(url) {
       title: title,
       url: pageUrl,
       cover: cover,
-      coverHeaders: cover ? { Referer: SITE + '/' } : undefined,
-      description: _text(descM ? descM[1] : ''),
+      coverHeaders: cover ? { 'Referer': '', 'Referrer-Policy': 'no-referrer' } : undefined,
+      description: desc,
       status: 'unknown',
       genres: [],
       studios: [],
