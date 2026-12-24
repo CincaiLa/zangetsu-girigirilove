@@ -10,7 +10,7 @@ function getInfo() {
     baseUrl: SITE,
     logo: SITE + '/favicon.ico',
     type: 'anime',
-    version: '1.0.2'
+    version: '1.0.4'
   };
 }
 
@@ -43,42 +43,57 @@ function _fetchText(url, headers) {
     if (typeof res.text === 'function') return res.text();
     if (typeof res.text === 'string') return res.text;
     return '';
-  }).catch(function () {
-    return '';
   });
+}
+
+function _parseJsonSafe(text) {
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    return null;
+  }
+}
+
+function _parseTitleLinks(html) {
+  var items = [];
+  var seen = {};
+  var re = /href=["'](\/title\/[^"'#?]+)["']/gi;
+  var m;
+  while ((m = re.exec(html)) !== null) {
+    var href = m[1].replace(/&amp;/g, '&').trim();
+    if (seen[href]) continue;
+
+    var block = html.slice(Math.max(0, m.index - 400), Math.min(html.length, m.index + 600));
+    var titleM = block.match(/alt=["']([^"']{1,80})["']/i)
+      || block.match(/title=["']([^"']{1,80})["']/i);
+    var title = _text(titleM ? titleM[1] : '');
+    if (!title) {
+      var slug = href.match(/\/title\/ik\d+[-_](.+)$/i);
+      title = slug ? decodeURIComponent(slug[1]) : href;
+    }
+
+    var imgM = block.match(/(?:data-src|data-original|src)=["']([^"']+)["']/i);
+    var cover = imgM ? _abs(imgM[1]) : null;
+    if (cover && /logo|favicon|placeholder/i.test(cover)) cover = null;
+
+    seen[href] = 1;
+    items.push({
+      id: href,
+      title: title,
+      url: _abs(href),
+      cover: cover,
+      coverHeaders: cover ? { Referer: SITE + '/', 'User-Agent': UA } : undefined,
+      type: 'anime',
+      sourceId: SOURCE_ID
+    });
+  }
+  return items;
 }
 
 function getHome() {
   return _fetchText(SITE + '/').then(function (html) {
-    var items = [];
-    var seen = {};
-    var re = /<a[^>]+href=["'](\/title\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
-    var m;
-    while ((m = re.exec(html)) !== null) {
-      var href = m[1].replace(/&amp;/g, '&').trim();
-      if (seen[href]) continue;
-
-      var block = html.slice(Math.max(0, m.index - 400), Math.min(html.length, m.index + m[0].length + 600));
-      var titleM = block.match(/alt=["']([^"']{1,80})["']/i)
-        || m[0].match(/title=["']([^"']{1,80})["']/i);
-      var title = _text(titleM ? titleM[1] : m[2]);
-      if (!title || title.length > 80) continue;
-
-      var imgM = block.match(/(?:data-src|data-original|src)=["']([^"']+)["']/i);
-      var cover = imgM ? _abs(imgM[1]) : null;
-      if (cover && /logo|favicon|placeholder/i.test(cover)) cover = null;
-
-      seen[href] = 1;
-      items.push({
-        id: href,
-        title: title,
-        url: _abs(href),
-        cover: cover,
-        coverHeaders: cover ? { Referer: SITE + '/', 'User-Agent': UA } : undefined,
-        type: 'anime',
-        sourceId: SOURCE_ID
-      });
-    }
+    var items = _parseTitleLinks(html);
     return items.length ? [{ title: '推荐更新', items: items }] : [];
   });
 }
@@ -88,26 +103,7 @@ function getHomePage() { return []; }
 function search(query) {
   var q = String(query || '').trim();
   if (!q) return [];
-  return _fetchText(SITE + '/search?q=' + encodeURIComponent(q)).then(function (html) {
-    var items = [];
-    var seen = {};
-    var re = /<a[^>]+href=["'](\/title\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
-    var m;
-    while ((m = re.exec(html)) !== null) {
-      var href = m[1].replace(/&amp;/g, '&').trim();
-      if (seen[href]) continue;
-      seen[href] = 1;
-      items.push({
-        id: href,
-        title: _text(m[2]) || href,
-        url: _abs(href),
-        cover: null,
-        type: 'anime',
-        sourceId: SOURCE_ID
-      });
-    }
-    return items;
-  });
+  return _fetchText(SITE + '/search?q=' + encodeURIComponent(q)).then(_parseTitleLinks);
 }
 
 function getDetail(url) {
@@ -146,20 +142,51 @@ function getDetail(url) {
 
 function getEpisodes() { return []; }
 
+function _extractM3u8(text) {
+  var cleaned = String(text || '').replace(/\\\//g, '/').replace(/\\u002F/gi, '/');
+  var m = cleaned.match(/(https?:\/\/[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*)/i);
+  return m && m[1] ? m[1] : '';
+}
+
 function getVideoSources(episodeUrl) {
-  var pageUrl = _abs(String(episodeUrl || '').split('#')[0]);
+  var raw = String(episodeUrl || '');
+  var pageUrl = _abs(raw.split('#')[0]);
   if (!pageUrl) return [];
+
+  var epMatch = raw.match(/ep=(\d+)/i);
+  var ep = epMatch ? epMatch[1] : '1';
+  var lineMatch = raw.match(/line=([^&]+)/i);
+  var line = lineMatch ? lineMatch[1] : 'official%3Ac';
+
   return _fetchText(pageUrl).then(function (html) {
-    var cleaned = String(html || '').replace(/\\\//g, '/');
-    var m = cleaned.match(/(https?:\/\/[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*)/i);
-    if (m && m[1]) {
-      return [{
-        url: m[1],
-        quality: 'auto',
-        container: 'hls',
-        headers: { Referer: pageUrl, 'User-Agent': UA }
-      }];
+    var idMatch = html.match(/bytevod%3A[A-Za-z0-9_%-]+|bytevod:[A-Za-z0-9_%-]+/);
+    if (idMatch) {
+      var playId = encodeURIComponent(decodeURIComponent(idMatch[0]));
+      var apiUrl = SITE + '/api/play?id=' + playId + '&ep=' + ep + '&line=' + line + '&exact=1';
+      return _fetchText(apiUrl, {
+        'Referer': pageUrl,
+        'User-Agent': UA,
+        'Accept': 'application/json,*/*'
+      }).then(function (body) {
+        var json = _parseJsonSafe(body);
+        var stream = (json && json.url) ? String(json.url) : _extractM3u8(body);
+        if (!stream) return [];
+        return [{
+          url: stream,
+          quality: (json && json.line) ? String(json.line) : 'auto',
+          container: (json && json.kind === 'hls') ? 'hls' : 'hls',
+          headers: { Referer: SITE + '/', 'User-Agent': UA }
+        }];
+      });
     }
-    return [];
+
+    var fallback = _extractM3u8(html);
+    if (!fallback) return [];
+    return [{
+      url: fallback,
+      quality: 'auto',
+      container: 'hls',
+      headers: { Referer: SITE + '/', 'User-Agent': UA }
+    }];
   });
 }
