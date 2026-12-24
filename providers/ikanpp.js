@@ -1,7 +1,5 @@
 var SOURCE_ID = 'ikanpp';
 var SITE = 'https://www.ikanpp.com';
-var UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-  + '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 function getInfo() {
   return {
@@ -10,7 +8,7 @@ function getInfo() {
     baseUrl: SITE,
     logo: SITE + '/favicon.ico',
     type: 'anime',
-    version: '1.0.7'
+    version: '1.0.8'
   };
 }
 
@@ -18,39 +16,117 @@ function _abs(u) {
   if (!u) return null;
   var s = String(u).replace(/&amp;/g, '&').trim();
   if (!s || /^data:/i.test(s)) return null;
+  if (typeof absUrl === 'function') {
+    try {
+      var r = absUrl(SITE, s);
+      if (r) return r;
+    } catch (e) {}
+  }
   if (/^https?:\/\//i.test(s)) return s;
   if (/^\/\//.test(s)) return 'https:' + s;
   return SITE.replace(/\/+$/, '') + '/' + s.replace(/^\/+/, '');
 }
 
 function _text(s) {
-  return String(s || '')
+  var raw = String(s || '')
     .replace(/&amp;/g, '&')
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
-    .replace(/<[^>]*>/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+    .replace(/<[^>]*>/g, ' ');
+  if (typeof htmlText === 'function') {
+    try {
+      return htmlText(raw).replace(/\s+/g, ' ').trim();
+    } catch (e) {}
+  }
+  return raw.replace(/\s+/g, ' ').trim();
 }
 
-function _fetchRaw(url) {
-  return fetch(url, {
-    headers: {
-      'Referer': SITE + '/',
-      'User-Agent': UA,
-      'Accept': 'text/html,application/json,*/*'
-    }
-  }).then(function (res) {
+function _tryFetch(url, headersList, idx) {
+  var hdr = headersList[idx] || {};
+  return fetch(url, { headers: hdr }).then(function (res) {
     if (!res) return { status: 0, text: '' };
     if (typeof res === 'string') return { status: 200, text: res };
     var status = res.status || 200;
-    if (typeof res.body === 'string') return { status: status, text: res.body };
-    if (typeof res.text === 'string') return { status: status, text: res.text };
-    if (typeof res.text === 'function') {
-      return res.text().then(function (t) { return { status: status, text: t || '' }; });
+    var textPromise;
+    if (typeof res.body === 'string') {
+      textPromise = Promise.resolve(res.body);
+    } else if (typeof res.text === 'string') {
+      textPromise = Promise.resolve(res.text);
+    } else if (typeof res.text === 'function') {
+      textPromise = res.text();
+    } else {
+      textPromise = Promise.resolve('');
     }
-    return { status: status, text: '' };
+    return textPromise.then(function (t) {
+      var out = { status: status, text: t || '' };
+      if (status === 200 && out.text.length > 0) return out;
+      if (idx + 1 < headersList.length) {
+        return _tryFetch(url, headersList, idx + 1);
+      }
+      return out;
+    });
+  }).catch(function (err) {
+    if (idx + 1 < headersList.length) {
+      return _tryFetch(url, headersList, idx + 1);
+    }
+    throw err;
   });
+}
+
+function _fetchRaw(url) {
+  var headersList = [
+    {},
+    {
+      'Referer': SITE + '/',
+      'User-Agent': 'Mozilla/5.0'
+    },
+    {
+      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'zh-CN,zh;q=0.9'
+    }
+  ];
+  return _tryFetch(url, headersList, 0);
+}
+
+function _parseJson(text) {
+  if (!text) return null;
+  try { return JSON.parse(text); } catch (e) { return null; }
+}
+
+function _extractTitleId(urlOrId) {
+  var m = String(urlOrId || '').match(/(ik\d+)/i);
+  return m ? m[1] : '';
+}
+
+function _titleFromSlug(urlOrHref) {
+  var m = String(urlOrHref || '').match(/\/title\/ik\d+[-_](.+?)(?:[?#].*)?$/i);
+  if (!m || !m[1]) return '';
+  try {
+    return decodeURIComponent(m[1]).replace(/[-_]+/g, ' ').trim();
+  } catch (e) {
+    return m[1].trim();
+  }
+}
+
+function _extractCover(block) {
+  var patterns = [
+    /property=["']og:image["'][^>]*content=["']([^"']+)["']/i,
+    /content=["']([^"']+)["'][^>]*property=["']og:image["']/i,
+    /data-src=["']([^"']+)["']/i,
+    /data-original=["']([^"']+)["']/i,
+    /data-lazy-src=["']([^"']+)["']/i,
+    /<img[^>]+src=["']([^"']+)["']/i,
+    /srcset=["']([^"'\s,]+)/i,
+    /background-image\s*:\s*url\(["']?([^"')]+)["']?\)/i
+  ];
+  for (var i = 0; i < patterns.length; i++) {
+    var m = block.match(patterns[i]);
+    if (m && m[1]) {
+      var u = _abs(m[1]);
+      if (u && !/favicon|logo|placeholder|blank\.gif/i.test(u)) return u;
+    }
+  }
+  return null;
 }
 
 function _parseTitleLinks(html) {
@@ -62,26 +138,25 @@ function _parseTitleLinks(html) {
     var href = m[1].replace(/&amp;/g, '&').trim();
     if (seen[href]) continue;
 
-    var block = html.slice(Math.max(0, m.index - 400), Math.min(html.length, m.index + 600));
+    var start = Math.max(0, m.index - 500);
+    var end = Math.min(html.length, m.index + 800);
+    var block = html.slice(start, end);
+
     var titleM = block.match(/alt=["']([^"']{1,80})["']/i)
       || block.match(/title=["']([^"']{1,80})["']/i);
     var title = _text(titleM ? titleM[1] : '');
-    if (!title) {
-      var slug = href.match(/\/title\/ik\d+[-_](.+)$/i);
-      title = slug ? decodeURIComponent(slug[1]) : href;
+    if (!title || /^(立即播放|播放|详情|查看更多|搜索|首页)$/i.test(title) || title.length > 80) {
+      title = _titleFromSlug(href) || href;
     }
 
-    var imgM = block.match(/(?:data-src|data-original|src)=["']([^"']+)["']/i);
-    var cover = imgM ? _abs(imgM[1]) : null;
-    if (cover && /logo|favicon|placeholder/i.test(cover)) cover = null;
-
+    var cover = _extractCover(block);
     seen[href] = 1;
     items.push({
       id: href,
       title: title,
       url: _abs(href),
       cover: cover,
-      coverHeaders: cover ? { Referer: SITE + '/', 'User-Agent': UA } : undefined,
+      coverHeaders: cover ? { Referer: SITE + '/' } : undefined,
       type: 'anime',
       sourceId: SOURCE_ID
     });
@@ -96,18 +171,20 @@ function getHome() {
     if (items.length) {
       return [{ title: '推荐更新', items: items }];
     }
-    var snippet = _text(html.slice(0, 120)) || 'empty';
-    return [{
-      title: '调试: status=' + r.status + ' len=' + html.length,
-      items: [{
-        id: '/title/ik802616-云初令',
-        title: snippet,
-        url: SITE + '/title/ik802616-云初令',
-        cover: null,
-        type: 'anime',
-        sourceId: SOURCE_ID
-      }]
-    }];
+    return _fetchRaw(SITE + '/api/lines?title=ik802616').then(function (apiRes) {
+      var snippet = _text(html.slice(0, 100)) || 'empty';
+      return [{
+        title: '调试: home=' + r.status + '(' + html.length + ') api=' + apiRes.status + '(' + (apiRes.text || '').length + ')',
+        items: [{
+          id: '/title/ik802616-云初令',
+          title: snippet,
+          url: SITE + '/title/ik802616-云初令',
+          cover: null,
+          type: 'anime',
+          sourceId: SOURCE_ID
+        }]
+      }];
+    });
   }).catch(function (err) {
     return [{
       title: 'fetch报错',
@@ -123,24 +200,18 @@ function getHome() {
   });
 }
 
-function getHomePage() { return []; }
+function getHomePage(rowId, page, opts) {
+  return [];
+}
 
-function search(query) {
+function search(query, page, opts) {
   var q = String(query || '').trim();
   if (!q) return [];
-  return _fetchRaw(SITE + '/search?q=' + encodeURIComponent(q)).then(function (r) {
+  var p = (page && page > 0) ? parseInt(page, 10) : 1;
+  var url = SITE + '/search?q=' + encodeURIComponent(q) + (p > 1 ? '&page=' + p : '');
+  return _fetchRaw(url).then(function (r) {
     return _parseTitleLinks(r.text || '');
   });
-}
-
-function _parseJson(text) {
-  if (!text) return null;
-  try { return JSON.parse(text); } catch (e) { return null; }
-}
-
-function _extractTitleId(urlOrId) {
-  var m = String(urlOrId || '').match(/(ik\d+)/i);
-  return m ? m[1] : '';
 }
 
 function _pickBestLine(lines) {
@@ -149,11 +220,15 @@ function _pickBestLine(lines) {
   for (var i = 0; i < order.length; i++) {
     for (var j = 0; j < lines.length; j++) {
       var l = lines[j];
-      if (l && l.sourceId === order[i] && Array.isArray(l.episodes) && l.episodes.length) return l;
+      if (l && l.sourceId === order[i] && Array.isArray(l.episodes) && l.episodes.length) {
+        return l;
+      }
     }
   }
   for (var k = 0; k < lines.length; k++) {
-    if (lines[k] && Array.isArray(lines[k].episodes) && lines[k].episodes.length) return lines[k];
+    if (lines[k] && Array.isArray(lines[k].episodes) && lines[k].episodes.length) {
+      return lines[k];
+    }
   }
   return null;
 }
@@ -161,12 +236,26 @@ function _pickBestLine(lines) {
 function getDetail(url) {
   var pageUrl = _abs(url) || (SITE + '/title/ik802616-云初令');
   var titleId = _extractTitleId(pageUrl);
+
   return Promise.all([
-    _fetchRaw(pageUrl),
-    titleId ? _fetchRaw(SITE + '/api/lines?title=' + encodeURIComponent(titleId)) : Promise.resolve({ text: '' })
+    _fetchRaw(pageUrl).catch(function () { return { status: 0, text: '' }; }),
+    titleId
+      ? _fetchRaw(SITE + '/api/lines?title=' + encodeURIComponent(titleId)).catch(function () { return { status: 0, text: '' }; })
+      : Promise.resolve({ status: 0, text: '' })
   ]).then(function (pair) {
     var html = pair[0].text || '';
     var linesJson = _parseJson(pair[1].text || '');
+
+    var h1 = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+    var title = _text(h1 ? h1[1] : '');
+    if (!title || /iKanPP/i.test(title)) {
+      title = _titleFromSlug(pageUrl) || titleId || '未知片名';
+    }
+
+    var cover = _extractCover(html);
+    var descM = html.match(/<p[^>]*class=["'][^"']*text-white\/85[^"']*["'][^>]*>([\s\S]*?)<\/p>/i)
+      || html.match(/name=["']description["'][^>]*content=["']([^"']+)["']/i);
+
     var line = _pickBestLine(linesJson && linesJson.lines);
     var episodes = [];
     if (line && Array.isArray(line.episodes)) {
@@ -182,14 +271,14 @@ function getDetail(url) {
         });
       }
     }
-    var slug = pageUrl.match(/\/title\/ik\d+[-_](.+?)(?:[?#].*)?$/i);
-    var title = slug ? decodeURIComponent(slug[1]) : (titleId || '云初令');
+
     return {
       id: pageUrl,
       title: title,
       url: pageUrl,
-      cover: null,
-      description: '',
+      cover: cover,
+      coverHeaders: cover ? { Referer: SITE + '/' } : undefined,
+      description: _text(descM ? descM[1] : ''),
       status: 'unknown',
       genres: [],
       studios: [],
@@ -200,16 +289,26 @@ function getDetail(url) {
   });
 }
 
-function getEpisodes() { return []; }
+function getEpisodes(seriesUrl) {
+  return [];
+}
 
 function getVideoSources(episodeUrl) {
   var target = String(episodeUrl || '').trim();
   if (!target) return [];
+
   if (/\.m3u8(\?|$)/i.test(target)) {
-    return [{ url: target, quality: 'auto', container: 'hls', headers: { Referer: SITE + '/', 'User-Agent': UA } }];
+    return [{
+      url: target,
+      quality: 'auto',
+      container: 'hls',
+      headers: { Referer: SITE + '/' }
+    }];
   }
+
   var apiUrl = _abs(target);
   if (!apiUrl) return [];
+
   return _fetchRaw(apiUrl).then(function (r) {
     var json = _parseJson(r.text || '');
     if (!json || !json.url) return [];
@@ -217,7 +316,7 @@ function getVideoSources(episodeUrl) {
       url: String(json.url),
       quality: json.line ? String(json.line) : 'auto',
       container: 'hls',
-      headers: { Referer: SITE + '/', 'User-Agent': UA }
+      headers: { Referer: SITE + '/' }
     }];
   });
 }
