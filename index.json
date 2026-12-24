@@ -11,17 +11,6 @@
       "file": "providers/girigirilove.js",
       "logo": "icons/girigirilove.png",
       "nsfw": false
-    },
-    {
-      "id": "ikanpp",
-      "name": "iKanPP",
-      "version": "1.0.9",
-      "type": "anime",
-      "lang": "zh",
-      "baseUrl": "https://www.ikanpp.com",
-      "file": "providers/ikanpp.js",
-      "logo": "icons/ikanpp.ico",
-      "nsfw": false
     }
   ]
 }
