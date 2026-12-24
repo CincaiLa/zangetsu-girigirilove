@@ -19,7 +19,7 @@
       "type": "anime",
       "lang": "zh",
       "file": "providers/lmm21.js",
-      "logo": "icons/lmm21.png",
+      "logo": "icons/lmm21.ico",
       "nsfw": false
     }
   ]
