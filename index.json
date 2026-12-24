@@ -12,5 +12,16 @@
       "logo": "icons/girigirilove.png",
       "nsfw": false
     },
+    {
+      "id": "ikanpp",
+      "name": "iKanPP",
+      "lang": "zh",
+      "type": "anime",
+      "version": "1.0.0",
+      "baseUrl": "https://www.ikanpp.com",
+      "script": "providers/ikanpp.js",
+      "logo": "icons/ikanpp.png",
+      "icon": "icons/ikanpp.png"
+}
   ]
 }
