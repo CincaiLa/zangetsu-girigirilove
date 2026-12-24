@@ -20,8 +20,8 @@
       "version": "1.0.0",
       "baseUrl": "https://www.ikanpp.com",
       "script": "providers/ikanpp.js",
-      "logo": "icons/ikanpp.png",
-      "icon": "icons/ikanpp.png"
+      "logo": "icons/ikanpp.ico",
+      "icon": "icons/ikanpp.ico"
 }
   ]
 }
