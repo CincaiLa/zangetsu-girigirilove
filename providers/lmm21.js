@@ -12,7 +12,7 @@ function getInfo() {
     baseUrl: SITE,
     logo: 'icons/lmm21.png',
     type: 'anime',
-    version: '1.1.1'
+    version: '1.1.2'
   };
 }
 
@@ -121,32 +121,6 @@ function _parseItems(html) {
     });
   }
 
-  if (items.length > 0) return items;
-
-  // 兜底：直接抓 /detail/数字.html 链接
-  var aRe = /<a[^>]+href=["'](\/detail\/\d+\.html)["'][^>]*>([\s\S]*?)<\/a>/gi;
-  var am;
-  while ((am = aRe.exec(html)) !== null) {
-    var dHref = _decodeEntities(am[1]).trim();
-    if (seen[dHref]) continue;
-    var snippet = html.slice(Math.max(0, am.index - 400), Math.min(html.length, am.index + 700));
-    var h6 = snippet.match(/<h6[^>]*class=["'][^"']*title[^"']*["'][^>]*>([\s\S]*?)<\/h6>/i);
-    var t = h6 ? _text(h6[1]) : _text(am[2]);
-    if (!t || _isNoiseTitle(t)) continue;
-    seen[dHref] = 1;
-    items.push({
-      id: dHref,
-      title: t,
-      englishTitle: t,
-      subTitle: '',
-      statusText: '',
-      cover: null,
-      url: _absUrl(dHref, SITE) || dHref,
-      year: null,
-      type: 'anime',
-      sourceId: SOURCE_ID
-    });
-  }
   return items;
 }
 
@@ -165,9 +139,22 @@ function search(query, page) {
   return _get(u, SITE + '/').then(_parseItems).catch(function () { return []; });
 }
 
-function _extractEpNumber(label, idx) {
+function _extractEpNumber(label, epPath, idx) {
+  var pm = String(epPath || '').match(/\/play\/\d+_(\d+)_(\d+)\.html/i);
+  if (pm && pm[2]) {
+    var nFromPath = parseInt(pm[2], 10);
+    if (!isNaN(nFromPath)) return nFromPath;
+  }
   var m = String(label || '').match(/(\d+(?:\.\d+)?)/);
   return m ? parseFloat(m[1]) : (idx + 1);
+}
+
+function _normalizeEpTitle(label, num) {
+  var s = String(label || '').trim();
+  if (/^第?\s*0*\d+\s*[集话話]$/.test(s)) {
+    return '第' + num + '集';
+  }
+  return s || ('第' + num + '集');
 }
 
 function getDetail(url) {
@@ -176,31 +163,45 @@ function getDetail(url) {
     var h1 = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
     var title = h1 ? _text(h1[1]) : '未知片名';
 
+    var cover = null;
+    var coverM = html.match(/class=["'][^"']*url_img[^"']*["'][^>]*src=["']([^"']+)["']/i)
+      || html.match(/data-src=["']([^"']+)["']/i);
+    if (coverM && coverM[1] && coverM[1].indexOf('placeholder-') === -1) {
+      cover = _absUrl(coverM[1], SITE);
+    }
+
     var episodes = [];
-    var seen = {};
+    var seenNum = {};
     var epRe = /<a[^>]+href=["'](\/play\/\d+_\d+_\d+\.html)["'][^>]*>([\s\S]*?)<\/a>/gi;
     var em;
     var idx = 0;
     while ((em = epRe.exec(html)) !== null) {
-      var epUrl = _absUrl(_decodeEntities(em[1]), SITE);
-      if (!epUrl || seen[epUrl]) continue;
-      seen[epUrl] = 1;
-      var epTitle = _text(em[2]) || ('第' + (idx + 1) + '集');
+      var epPath = _decodeEntities(em[1]).trim();
+      var epUrl = _absUrl(epPath, SITE);
+      if (!epUrl) continue;
+
+      var rawTitle = _text(em[2]);
+      var num = _extractEpNumber(rawTitle, epPath, idx);
+      if (seenNum[num]) continue;
+      seenNum[num] = 1;
+
       episodes.push({
-        id: String(idx + 1),
-        number: _extractEpNumber(epTitle, idx),
-        title: epTitle,
+        id: String(num),
+        number: num,
+        title: _normalizeEpTitle(rawTitle, num),
         url: epUrl
       });
       idx++;
     }
+
+    episodes.sort(function (a, b) { return a.number - b.number; });
 
     return {
       id: pageUrl,
       title: title,
       englishTitle: title,
       url: pageUrl,
-      cover: null,
+      cover: cover,
       description: '',
       status: 'unknown',
       genres: [],
